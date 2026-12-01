@@ -1,3 +1,9 @@
+## [1.3.1](https://github.com/NoiXdev/radarix/compare/v1.3.0...v1.3.1) (2026-12-01)
+
+### Bug Fixes
+
+* log why an account needs a new sign-in and count Add account as one ([74bfa1f](https://github.com/NoiXdev/radarix/commit/74bfa1f2298a2d9b9a65efce589aa57b05302533))
+
 ## [1.3.0](https://github.com/NoiXdev/radarix/compare/v1.2.0...v1.3.0) (2026-11-25)
 
 ### Features
