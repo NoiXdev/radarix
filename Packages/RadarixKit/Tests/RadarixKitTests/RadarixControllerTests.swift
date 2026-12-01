@@ -328,6 +328,37 @@ struct RadarixControllerTests {
         #expect(controller.lastReport?.needsReauth == true)
     }
 
+    @Test func addAccountRenewsAccountThatNeedsSignIn() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try await h.seed(account([repoA: [record(1, .new)]]))
+        await h.api.scriptRepositories("o", .failure(.unauthorized))
+        await h.api.setViewer(.failure(.unauthorized))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+        #expect(controller.auth == .needsReauth(login: "me"))
+
+        await h.api.setViewer(.success(Viewer(id: me, login: "me")))
+        let added = try await controller.addAccount(token: "pat-new", kind: .personalToken)
+
+        #expect(!added.isNew)
+        #expect(added.renewsSignIn)
+    }
+
+    @Test func addAccountOnHealthyAccountDoesNotRenew() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try await h.seed(account([repoA: [record(1, .new)]]))
+        await h.api.scriptRepositories("o", .success(.fresh([repoA])))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        let added = try await controller.addAccount(token: "pat-new", kind: .personalToken)
+
+        #expect(!added.isNew)
+        #expect(!added.renewsSignIn)
+    }
+
     @Test func unauthorizedOwnersWhileOfflineStaysSignedIn() async throws {
         let h = Harness()
         defer { h.cleanUp() }

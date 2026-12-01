@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum Fetch<Value: Sendable>: Sendable {
     case notModified
@@ -29,6 +30,7 @@ public actor GitHubClient {
     private let transport: HTTPTransport
     private let baseURL: URL
     private var etags: [String: String] = [:]
+    private static let log = Logger(subsystem: "dev.noix.radarix", category: "github")
     public private(set) var latestRateLimit: RateLimit?
 
     public init(token: String, transport: HTTPTransport = URLSessionTransport(), baseURL: URL = URL(string: "https://api.github.com")!) {
@@ -219,6 +221,9 @@ public actor GitHubClient {
         case 304:
             return (nil, response)
         case 401:
+            // Only the request id: it is what GitHub support needs. Never the token or other headers.
+            let requestID = response.value(forHTTPHeaderField: "X-GitHub-Request-Id") ?? "none"
+            Self.log.error("GitHub answered 401 to \(method, privacy: .public) \(url.path, privacy: .public), request id \(requestID, privacy: .public)")
             throw GitHubError.unauthorized
         case 403:
             if response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"

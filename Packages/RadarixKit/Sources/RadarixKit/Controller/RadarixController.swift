@@ -163,15 +163,19 @@ public final class RadarixController {
     public func restoreSessions() async {
         for id in settings.accountIDs where session(for: id) == nil {
             let credential: Credential?
+            var loadSucceeded = true
             do {
                 credential = try credentials.load(for: id)
             } catch {
-                Self.log.error("Loading the credential of account \(id.rawValue) failed: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("Loading the credential of account \(id.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .public)")
                 if (error as? KeychainError)?.isTemporary == true { unreadableCredentials.insert(id) }
                 credential = nil
+                loadSucceeded = false
             }
             let stored = try? store.loadAccount(id)
             guard let credential else {
+                // A load error is logged above; this is the item not being there at all.
+                if loadSucceeded { Self.log.error("Account \(id.rawValue, privacy: .public) has no credential") }
                 if let stored { insert(configured(AccountSession(withoutCredential: stored, store: store, now: now))) }
                 continue
             }
@@ -216,10 +220,15 @@ public final class RadarixController {
         let api = makeAPI(token)
         let viewer = try await api.viewer()
         let previous = session(for: viewer.id)
-        let added = AddedAccount(accountID: viewer.id, login: viewer.login, isNew: !settings.accountIDs.contains(viewer.id))
+        let renewsSignIn = previous?.auth == .needsReauth
+        let added = AddedAccount(
+            accountID: viewer.id, login: viewer.login, isNew: !settings.accountIDs.contains(viewer.id),
+            renewsSignIn: renewsSignIn)
         let account = try loadOrCreateAccount(viewer, existing: previous)
         let credential = Credential(token: token, kind: kind)
         try credentials.save(credential, for: viewer.id)
+        let outcome = added.isNew ? "new" : renewsSignIn ? "renewed" : "already signed in"
+        Self.log.notice("Saved a \(kind.rawValue, privacy: .public) credential for account \(viewer.id.rawValue, privacy: .public) (\(outcome, privacy: .public))")
         unreadableCredentials.remove(viewer.id)
         if !settings.accountIDs.contains(viewer.id) { settings.accountIDs.append(viewer.id) }
         let session = makeSession(account: account, credential: credential, api: api)
@@ -252,6 +261,7 @@ public final class RadarixController {
     /// adding it again resumes its settings and seen state. Another account may take over its repos.
     public func removeAccount(_ id: AccountID) throws {
         try credentials.delete(for: id)
+        Self.log.notice("Deleted the credential of account \(id.rawValue, privacy: .public)")
         unreadableCredentials.remove(id)
         if let index = sessions.firstIndex(where: { $0.accountID == id }) {
             sessions[index].end()
@@ -268,6 +278,7 @@ public final class RadarixController {
     /// Deletes every credential and every file, the widget snapshot included.
     public func resetAllData() throws {
         try credentials.deleteAll()
+        Self.log.notice("Deleted every credential")
         unreadableCredentials = []
         do {
             try store.resetAll()
@@ -379,7 +390,7 @@ public final class RadarixController {
                 credential = try credentials.load(for: id)
             } catch {
                 if (error as? KeychainError)?.isTemporary == true { continue }
-                Self.log.error("Loading the credential of account \(id.rawValue) failed: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("Loading the credential of account \(id.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .public)")
                 unreadableCredentials.remove(id)
                 continue
             }

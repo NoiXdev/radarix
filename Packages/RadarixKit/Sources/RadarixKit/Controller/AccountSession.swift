@@ -156,9 +156,13 @@ public final class AccountSession {
             switch error as? GitHubError {
             case .unauthorized:
                 // One 401 is not a rejected sign-in: GitHub must say it again.
-                guard await rejectionConfirmed() else { return false }
+                guard await rejectionConfirmed() else {
+                    logUnconfirmedRejection(step: "owners call")
+                    return false
+                }
                 guard generation == self.generation else { return false }
                 auth = .needsReauth
+                logConfirmedRejection(step: "owners call")
                 // GitHub answered; the sign-in is the problem, shown by `auth`.
                 syncProblem = nil
                 return false
@@ -192,14 +196,14 @@ public final class AccountSession {
             report.record(stop)
             report.rateLimit = await cancellable { [api] in await api.rateLimit() }
             guard generation == self.generation else { return false }
-            await withholdUnconfirmedRejection(&report)
+            await withholdUnconfirmedRejection(&report, step: "repo list")
             guard generation == self.generation else { return false }
             report.availableRepos = resolution.available
             report.ownerIssues = resolution.ownerIssues
             account.available = resolution.available
             if adoptStats(from: resolution) { save() }
             stoppedReport = report
-            finish(report, offline: offline)
+            finish(report, offline: offline, step: "repo list")
             return false
         }
 
@@ -246,7 +250,7 @@ public final class AccountSession {
             await SyncEngine(api: api, now: now).sync(snapshot, owned: owned, keep: keep, viewers: viewers)
         }
         guard generation == self.generation else { return nil }
-        await withholdUnconfirmedRejection(&report)
+        await withholdUnconfirmedRejection(&report, step: "item sync")
         guard generation == self.generation else { return nil }
         report.availableRepos = pass.resolution.available
         report.ownerIssues = pass.resolution.ownerIssues
@@ -257,7 +261,7 @@ public final class AccountSession {
         for mark in journal { Self.apply(mark, to: &synced) }
         journal = []
         account = synced
-        finish(report, offline: pass.offline)
+        finish(report, offline: pass.offline, step: "item sync")
         return report
     }
 
@@ -282,7 +286,7 @@ public final class AccountSession {
             await SyncEngine(api: api, now: now).sync(snapshot, repo: ref, viewers: viewers)
         }
         guard generation == self.generation else { return nil }
-        await withholdUnconfirmedRejection(&report)
+        await withholdUnconfirmedRejection(&report, step: "repo refresh")
         guard generation == self.generation else { return nil }
 
         // Only this repo's state comes from the sync; the marks made on it meanwhile win.
@@ -310,6 +314,7 @@ public final class AccountSession {
         if report.needsReauth {
             last.needsReauth = true
             auth = .needsReauth
+            logConfirmedRejection(step: "repo refresh")
             // GitHub answered; the sign-in is the problem, shown by `auth`.
             syncProblem = nil
         }
@@ -318,7 +323,7 @@ public final class AccountSession {
     }
 
     /// Records the result of a pass and saves the account.
-    private func finish(_ report: SyncReport, offline: Bool) {
+    private func finish(_ report: SyncReport, offline: Bool, step: String) {
         isSyncing = false
         lastReport = report
         // An offline pass that fell back to known owners is complete for those owners only.
@@ -332,6 +337,7 @@ public final class AccountSession {
         }
         if report.needsReauth {
             auth = .needsReauth
+            logConfirmedRejection(step: step)
             // GitHub answered; the sign-in is the problem, shown by `auth`.
             syncProblem = nil
         }
@@ -348,11 +354,20 @@ public final class AccountSession {
         return false
     }
 
+    private func logConfirmedRejection(step: String) {
+        Self.log.error("Account \(self.accountID.rawValue, privacy: .public) needs a new sign-in: GitHub rejected the token during the \(step, privacy: .public)")
+    }
+
+    private func logUnconfirmedRejection(step: String) {
+        Self.log.notice("Account \(self.accountID.rawValue, privacy: .public): a 401 during the \(step, privacy: .public) was not confirmed")
+    }
+
     /// Turns a rejected sign-in that GitHub does not repeat into an unconfirmed one: the report
     /// stays incomplete, but `auth` is not touched. Check `generation` afterwards.
-    private func withholdUnconfirmedRejection(_ report: inout SyncReport) async {
+    private func withholdUnconfirmedRejection(_ report: inout SyncReport, step: String) async {
         guard report.needsReauth else { return }
         guard await rejectionConfirmed() else {
+            logUnconfirmedRejection(step: step)
             report.needsReauth = false
             report.unconfirmedRejection = true
             return

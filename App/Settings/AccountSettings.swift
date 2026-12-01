@@ -75,8 +75,9 @@ struct AccountSettings: View {
 }
 
 /// Today's sign-in in a sheet, for another account or a new sign-in of one in the list.
-/// Closes once the account is added, which includes its first sync. When adding lands on an
-/// account already in the list (github.com was signed in to it), it stays open and says so.
+/// Closes once the account is added, which includes its first sync. It also closes when the
+/// sign-in renewed an account that waited for one. When adding lands on any other account already
+/// in the list (github.com was signed in to it), it stays open and says so.
 private struct AddAccountSheet: View {
     let isSigningInAgain: Bool
 
@@ -125,7 +126,7 @@ private struct AddAccountSheet: View {
     }
 
     private func handle(_ added: AddedAccount) {
-        if added.isNew || isSigningInAgain {
+        if added.isNew || added.renewsSignIn || isSigningInAgain {
             dismiss()
         } else {
             alreadyAdded = added.login
