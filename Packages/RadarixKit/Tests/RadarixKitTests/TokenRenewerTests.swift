@@ -45,14 +45,22 @@ private final class RefreshStub: Sendable {
     }
 }
 
+private final class TestClock: Sendable {
+    private let value = Mutex(now)
+    var date: Date { value.withLock { $0 } }
+    func advance(_ seconds: TimeInterval) { value.withLock { $0 += seconds } }
+}
+
 @MainActor
 struct TokenRenewerTests {
     private let store = ScriptedCredentialStore()
+    private let clock = TestClock()
 
     /// A renewer for `credential`, which is also what the store holds.
     private func makeRenewer(_ credential: Credential, _ stub: RefreshStub) throws -> TokenRenewer {
         try store.save(credential, for: me)
-        return TokenRenewer(account: me, credential: credential, store: store, refresh: { try await stub.refresh($0) }, now: { now })
+        let clock = clock
+        return TokenRenewer(account: me, credential: credential, store: store, refresh: { try await stub.refresh($0) }, now: { clock.date })
     }
 
     @Test func freshTokenIsNotRenewed() async throws {
@@ -244,7 +252,9 @@ struct TokenRenewerTests {
             if case GitHubError.network = error { return true }
             return false
         }
+        clock.advance(30)
         await #expect(throws: GitHubError.http(502)) { try await renewer.token() }
+        clock.advance(30)
         // Back online, the next request renews.
         #expect(try await renewer.token() == "access-b")
         #expect(stub.calls == ["refresh-a", "refresh-a", "refresh-a"])
@@ -252,10 +262,58 @@ struct TokenRenewerTests {
 
     @Test func earlyRenewalFailureKeepsTheCurrentToken() async throws {
         let stub = RefreshStub(.failure(URLError(.timedOut)), .failure(DeviceFlowError.http(429)), .success(answer("b")))
-        let renewer = try makeRenewer(credential("a", expiresIn: 1), stub)
+        let renewer = try makeRenewer(credential("a", expiresIn: 61), stub)
         #expect(try await renewer.token() == "access-a")
+        clock.advance(30)
         #expect(try await renewer.token() == "access-a")
+        clock.advance(30)
         #expect(try await renewer.token() == "access-b")
+        #expect(stub.calls.count == 3)
+    }
+
+    @Test func failedRenewalIsNotRepeatedFor30Seconds() async throws {
+        let stub = RefreshStub(.failure(DeviceFlowError.http(502)), .success(answer("b")))
+        let renewer = try makeRenewer(credential("a", expiresIn: 10), stub)
+        // Not expired yet: the failure stays invisible, with and without a request.
+        #expect(try await renewer.token() == "access-a")
+        #expect(try await renewer.token() == "access-a")
+        // A rejected token gets the remembered error.
+        await #expect(throws: GitHubError.http(502)) { try await renewer.renew(rejected: "access-a") }
+        clock.advance(29)
+        // Expired by now.
+        await #expect(throws: GitHubError.http(502)) { try await renewer.token() }
+        #expect(stub.calls == ["refresh-a"])
+        clock.advance(1)
+        #expect(try await renewer.token() == "access-b")
+        #expect(stub.calls == ["refresh-a", "refresh-a"])
+    }
+
+    @Test func recentFailureDoesNotBlockAnotherCopysCredential() async throws {
+        let stub = RefreshStub(.failure(URLError(.notConnectedToInternet)))
+        let renewer = try makeRenewer(credential("a", expiresIn: 0), stub)
+        await #expect(throws: GitHubError.self) { try await renewer.token() }
+        try store.save(credential("other", expiresIn: 28_800), for: me)
+        #expect(try await renewer.token() == "access-other")
+        #expect(stub.calls == ["refresh-a"])
+    }
+
+    /// A clock set back must not stretch the pause.
+    @Test func clockSetBackDoesNotBlockTheRenewal() async throws {
+        let stub = RefreshStub(.failure(URLError(.timedOut)), .success(answer("b")))
+        let renewer = try makeRenewer(credential("a", expiresIn: -7200), stub)
+        await #expect(throws: GitHubError.self) { try await renewer.token() }
+        clock.advance(-3600)
+        #expect(try await renewer.token() == "access-b")
+    }
+
+    @Test func credentialStoredDuringARefreshWins() async throws {
+        let store = store
+        let other = credential("other", expiresIn: 28_800)
+        let stub = RefreshStub(.success(answer("b")), onCall: { try? store.save(other, for: me) })
+        let renewer = try makeRenewer(credential("a", expiresIn: 0), stub)
+        #expect(try await renewer.token() == "access-other")
+        #expect(try store.load(for: me) == other)
+        #expect(stub.calls == ["refresh-a"])
     }
 
     @Test func staleRejectionReturnsTheCurrentToken() async throws {

@@ -1137,26 +1137,34 @@ private final class RenewalHarness {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let credentials = ScriptedCredentialStore()
     let gate = Gate()
+    let clock = TestClock(localNow)
     let oauth = StubTransport()
     let github = StubTransport()
     /// Expired, with a refresh token.
     let expired = Credential(token: "access-a", kind: .oauth, refreshToken: "refresh-a", expiresAt: localNow.addingTimeInterval(-1))
-    let renewed = Credential(
-        token: "access-b", kind: .oauth, refreshToken: "refresh-b",
-        expiresAt: localNow.addingTimeInterval(28_800), refreshTokenExpiresAt: localNow.addingTimeInterval(15_897_600))
+    /// What a renewal at the clock's current time stores.
+    var renewed: Credential {
+        Credential(
+            token: "access-b", kind: .oauth, refreshToken: "refresh-b",
+            expiresAt: clock.now.addingTimeInterval(28_800), refreshTokenExpiresAt: clock.now.addingTimeInterval(15_897_600))
+    }
 
-    /// The expired credential, its account and settings are on disk. Renewals wait for `gate`.
-    func makeController() throws -> RadarixController {
-        let store = FileStore(directory: directory), github = github
+    /// Looks valid for hours, but GitHub may reject it.
+    let fresh = Credential(token: "access-a", kind: .oauth, refreshToken: "refresh-a", expiresAt: localNow.addingTimeInterval(28_800))
+
+    /// The credential (the expired one by default), its account and settings are on disk.
+    /// Renewals wait for `gate`.
+    func makeController(_ credential: Credential? = nil) throws -> RadarixController {
+        let store = FileStore(directory: directory), github = github, clock = clock
         var settings = AppSettings()
         settings.accountIDs = [me]
         try store.saveSettings(settings)
         try store.saveAccount(account())
-        try credentials.save(expired, for: me)
+        try credentials.save(credential ?? expired, for: me)
         return RadarixController(
             store: store, credentials: credentials,
             makeAPI: { _, tokens in GitHubClient(tokens: tokens, transport: github) },
-            oauthClientID: "client-id", oauthTransport: GatedTransport(gate: gate, inner: oauth), now: { localNow })
+            oauthClientID: "client-id", oauthTransport: GatedTransport(gate: gate, inner: oauth), now: { clock.now })
     }
 
     func cleanUp() {
@@ -1271,6 +1279,7 @@ struct TokenRenewalControllerTests {
         #expect(await h.github.sent.isEmpty)
 
         // The next pass renews.
+        h.clock.now += 30
         await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
         await controller.refresh()
         #expect(controller.auth == .signedIn(login: "me"))
@@ -1287,5 +1296,50 @@ struct TokenRenewalControllerTests {
         #expect(controller.auth == .needsReauth(login: "me"))
         #expect(await h.oauth.sent.count == 1)
         #expect(await h.github.sent.isEmpty)
+    }
+
+    private static let userURL = "https://api.github.com/user"
+
+    @Test func rejectedFreshTokenWithAServerErrorStaysSignedIn() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        await h.github.enqueue(Self.userURL, status: 401)
+        await h.oauth.enqueue(tokenURL, status: 502)
+        let controller = try h.makeController(h.fresh)
+        await controller.restoreSessions()
+        #expect(controller.auth == .signedIn(login: "me"))
+        #expect(await h.github.sent.count == 1)
+        #expect(await h.oauth.sent.count == 1)
+        #expect(try h.credentials.load(for: me) == h.fresh)
+    }
+
+    @Test func rejectedFreshTokenWhileOfflineStaysSignedIn() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        await h.github.enqueue(Self.userURL, status: 401)
+        await h.oauth.enqueue(tokenURL, failure: URLError(.notConnectedToInternet))
+        let controller = try h.makeController(h.fresh)
+        await controller.restoreSessions()
+        #expect(controller.auth == .signedIn(login: "me"))
+        #expect(controller.syncProblem == .offline)
+        #expect(await h.oauth.sent.count == 1)
+        #expect(try h.credentials.load(for: me) == h.fresh)
+    }
+
+    @Test func rejectedFreshTokenWithARejectedRefreshNeedsReauth() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        // The owners call, then the confirmation.
+        await h.github.enqueue(Self.userURL, status: 401)
+        await h.github.enqueue(Self.userURL, status: 401)
+        await h.oauth.enqueue(tokenURL, status: 200, body: #"{"error":"bad_refresh_token"}"#)
+        let controller = try h.makeController(h.fresh)
+        await controller.restoreSessions()
+        #expect(controller.auth == .needsReauth(login: "me"))
+        #expect(await h.github.sent.count == 2)
+        #expect(await h.oauth.sent.count == 1)
     }
 }

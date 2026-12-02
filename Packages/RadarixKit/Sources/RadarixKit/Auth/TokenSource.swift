@@ -7,7 +7,7 @@ public protocol TokenSource: Sendable {
     func renew(rejected: String) async throws -> String?
 }
 
-/// A token that never changes, for example a personal access token.
+/// A token that never changes, for example a personal access token. Its descriptions and mirror are redacted.
 public struct StaticTokenSource: TokenSource {
     private let value: String
 
@@ -15,4 +15,10 @@ public struct StaticTokenSource: TokenSource {
 
     public func token() async throws -> String { value }
     public func renew(rejected: String) async throws -> String? { nil }
+}
+
+extension StaticTokenSource: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "StaticTokenSource(redacted)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

@@ -11,6 +11,8 @@ import os
 public final class TokenRenewer: TokenSource {
     /// A token with this much time left or less is renewed.
     private static let margin: TimeInterval = 300
+    /// After a transient failure, no new refresh request for this long.
+    private static let pause: TimeInterval = 30
     private static let log = Logger(subsystem: "dev.noix.radarix", category: "token")
 
     private let account: AccountID
@@ -26,6 +28,8 @@ public final class TokenRenewer: TokenSource {
     private var needsSave = false
     /// GitHub rejected this refresh token. It is not sent again.
     private var deadRefreshToken: String?
+    /// The last refresh failed for lack of network or a server problem.
+    private var lastFailure: (error: GitHubError, date: Date)?
     private var isInvalidated = false
     private var renewal: Task<String, any Error>?
 
@@ -95,28 +99,47 @@ public final class TokenRenewer: TokenSource {
             if adoptStored(), !isDue { return credential.token }
             guard let refreshToken = credential.refreshToken else { return credential.token }
             guard refreshToken != deadRefreshToken else { throw GitHubError.unauthorized }
+            if let lastFailure, (0..<Self.pause).contains(now().timeIntervalSince(lastFailure.date)) { throw lastFailure.error }
+            // Keeps macOS from ending the app or napping it before the new pair is saved. It does not
+            // delay a quit by the user.
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .suddenTerminationDisabled, .automaticTerminationDisabled],
+                reason: "Renewing the GitHub token")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            let renewed: Credential
             do {
-                credential = try await refresh(refreshToken).credential
+                renewed = try await refresh(refreshToken).credential
             } catch DeviceFlowError.refreshRejected(let code) {
                 logFailure("GitHub's error code \(code)")
                 deadRefreshToken = refreshToken
                 // Another copy may have used the refresh token first: look into the keychain again.
                 continue
             } catch DeviceFlowError.http(let status) {
-                logFailure("HTTP \(status)")
-                throw GitHubError.http(status)
+                throw transientFailure(.http(status), "HTTP \(status)")
             } catch let error as URLError {
-                logFailure("network error \(error.code.rawValue)")
-                throw GitHubError.network(error.localizedDescription)
+                throw transientFailure(.network(error.localizedDescription), "network error \(error.code.rawValue)")
             } catch {
-                logFailure("other error")
-                throw GitHubError.network(error.localizedDescription)
+                throw transientFailure(.network(error.localizedDescription), "other error")
             }
+            lastFailure = nil
+            // Another copy signed in while GitHub answered: its credential wins, this pair is dropped.
+            if adoptStored() {
+                if isDue { continue }
+                return credential.token
+            }
+            credential = renewed
             let expiry = credential.expiresAt?.formatted(.iso8601) ?? "never"
             Self.log.notice("Renewed the token of account \(self.account.rawValue, privacy: .public), expires: \(expiry, privacy: .public)")
             save()
             return credential.token
         }
+    }
+
+    /// Logs a failure that says nothing about the sign-in and remembers it for `pause`.
+    private func transientFailure(_ error: GitHubError, _ reason: String) -> GitHubError {
+        logFailure(reason)
+        lastFailure = (error, now())
+        return error
     }
 
     // MARK: Keychain
@@ -154,4 +177,9 @@ public final class TokenRenewer: TokenSource {
     private func logFailure(_ reason: String) {
         Self.log.error("Renewing the token of account \(self.account.rawValue, privacy: .public) failed: \(reason, privacy: .public)")
     }
+}
+
+/// Its fields hold tokens, so a dump shows none of them.
+extension TokenRenewer: CustomReflectable {
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:], ancestorRepresentation: .suppressed) }
 }

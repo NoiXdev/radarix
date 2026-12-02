@@ -18,13 +18,25 @@ public struct URLSessionTransport: HTTPTransport {
 
     let session: URLSession
 
-    public init() {
+    let followsRedirects: Bool
+
+    /// Without `followsRedirects`, a redirect comes back as the response. Use that for requests
+    /// with a secret in the body: a 307 or 308 would send the body on to any host.
+    public init(followsRedirects: Bool = true) {
         session = Self.sharedSession
+        self.followsRedirects = followsRedirects
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: followsRedirects ? nil : RedirectRefuser())
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, http)
     }
+}
+
+private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? { nil }
 }

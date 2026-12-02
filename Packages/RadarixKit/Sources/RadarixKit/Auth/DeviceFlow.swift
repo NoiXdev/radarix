@@ -25,7 +25,7 @@ public enum DeviceFlowError: Error, Equatable { case expired, denied, notConfigu
     case refreshRejected(String)
 }
 
-/// What GitHub's token endpoint hands out. Deliberately not `CustomStringConvertible`, so it is never printed by accident.
+/// What GitHub's token endpoint hands out. Its descriptions and mirror are redacted, so printing or dumping it shows no token.
 public struct OAuthToken: Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String?
@@ -44,6 +44,12 @@ public struct OAuthToken: Sendable, Equatable {
     }
 }
 
+extension OAuthToken: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "OAuthToken(redacted)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 /// GitHub OAuth device flow. Talks to github.com directly through the injected transport.
 public struct DeviceFlow: Sendable {
     public static let scopes = "repo read:org"
@@ -52,13 +58,13 @@ public struct DeviceFlow: Sendable {
     private static let tokenURL = URL(string: "https://github.com/login/oauth/access_token")!
 
     private let clientID: String
-    private let transport: HTTPTransport
+    let transport: HTTPTransport
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let now: @Sendable () -> Date
 
     public init(
         clientID: String,
-        transport: HTTPTransport = URLSessionTransport(),
+        transport: HTTPTransport = URLSessionTransport(followsRedirects: false),
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         now: @escaping @Sendable () -> Date = Date.init
     ) {

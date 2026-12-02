@@ -51,7 +51,7 @@ public final class RadarixController {
     private let credentials: CredentialStore
     private let makeAPI: @Sendable (Credential, any TokenSource) -> GitHubAPI
     private let oauthClientID: String
-    private let oauthTransport: HTTPTransport
+    let oauthTransport: HTTPTransport
     private let now: @Sendable () -> Date
 
     /// The renewer of every OAuth account. Invalidate it in the same step, without a suspension
@@ -89,7 +89,7 @@ public final class RadarixController {
 
     public init(
         store: FileStore, credentials: CredentialStore, makeAPI: @escaping @Sendable (Credential, any TokenSource) -> GitHubAPI,
-        oauthClientID: String, oauthTransport: HTTPTransport = URLSessionTransport(), now: @escaping @Sendable () -> Date = Date.init
+        oauthClientID: String, oauthTransport: HTTPTransport = URLSessionTransport(followsRedirects: false), now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.store = store
         self.credentials = credentials
@@ -294,6 +294,8 @@ public final class RadarixController {
 
     /// Deletes every credential and every file, the widget snapshot included.
     public func resetAllData() throws {
+        // When this throws, the renewers stay valid: the sessions go on, and a rotated token must be
+        // kept. A running renewal may then store again a credential that was already deleted.
         try credentials.deleteAll()
         for id in renewers.keys { dropRenewer(of: id) }
         Self.log.notice("Deleted every credential")

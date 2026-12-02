@@ -3,7 +3,7 @@ import Security
 
 public enum CredentialKind: String, Codable, Sendable { case oauth, personalToken }
 
-/// A GitHub token. Deliberately not `CustomStringConvertible`, so it is never printed by accident.
+/// A GitHub token. Its descriptions and mirror are redacted, so printing or dumping it shows no token.
 public struct Credential: Codable, Sendable, Equatable {
     public let token: String
     public let kind: CredentialKind
@@ -22,6 +22,12 @@ public struct Credential: Codable, Sendable, Equatable {
         self.expiresAt = expiresAt
         self.refreshTokenExpiresAt = refreshTokenExpiresAt
     }
+}
+
+extension Credential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Credential(redacted)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 public protocol CredentialStore: Sendable {
