@@ -1,3 +1,14 @@
+## [1.4.0](https://github.com/NoiXdev/radarix/compare/v1.3.1...v1.4.0) (2026-12-02)
+
+### Features
+
+* keep GitHub's refresh token and expiry ([db6e67d](https://github.com/NoiXdev/radarix/commit/db6e67dcabbdcc186108ad5bd999142b90b6354a))
+* renew the GitHub token before it expires ([6fa3de8](https://github.com/NoiXdev/radarix/commit/6fa3de8aa55547a9a964f38e4c9bef922fdcb807))
+
+### Bug Fixes
+
+* keep the refresh token on github.com and out of descriptions ([60cd3e9](https://github.com/NoiXdev/radarix/commit/60cd3e92156eafb6c89baf51808e5de04387437a))
+
 ## [1.3.1](https://github.com/NoiXdev/radarix/compare/v1.3.0...v1.3.1) (2026-12-01)
 
 ### Bug Fixes
