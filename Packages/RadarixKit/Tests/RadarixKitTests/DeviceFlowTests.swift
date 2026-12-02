@@ -247,6 +247,14 @@ private func code(interval: TimeInterval = 5, expiresIn: TimeInterval = 900) -> 
         await #expect(throws: DeviceFlowError.http(502)) { try await makeFlow(transport: stub).refresh("ghr_old") }
     }
 
+    @Test func serverErrorWithAnErrorFieldIsNotARejection() async throws {
+        for status in [429, 500, 503] {
+            let stub = StubTransport()
+            await stub.enqueue(tokenURL, status: status, body: #"{"error":"bad_refresh_token"}"#)
+            await #expect(throws: DeviceFlowError.http(status)) { try await makeFlow(transport: stub).refresh("ghr_old") }
+        }
+    }
+
     @Test func refreshPassesTransportErrorsThrough() async throws {
         let stub = StubTransport()
         await stub.enqueue(tokenURL, failure: URLError(.notConnectedToInternet))

@@ -39,8 +39,8 @@ private final class Harness {
         let api = api, tokens = tokens, clock = clock
         return RadarixController(
             store: store, credentials: credentials,
-            makeAPI: { token in
-                tokens.append(token)
+            makeAPI: { credential, _ in
+                tokens.append(credential.token)
                 return api
             },
             oauthClientID: clientID, now: { clock.now })
@@ -113,7 +113,8 @@ struct RadarixControllerTests {
 
         try await controller.addAccount(token: "pat-123", kind: .personalToken)
 
-        #expect(h.tokens.tokens == ["pat-123"])
+        // One API checks the token, one belongs to the session.
+        #expect(h.tokens.tokens == ["pat-123", "pat-123"])
         #expect(try h.credentials.load(for: me) == Credential(token: "pat-123", kind: .personalToken))
         #expect(controller.auth == .signedIn(login: "me"))
         #expect(controller.credentialKind == .personalToken)
@@ -1095,7 +1096,7 @@ struct RadarixControllerTests {
         let api = StubGitHubAPI()
         await api.setOwners(.success([user]))
         let controller = RadarixController(
-            store: FileStore(directory: directory), credentials: credentials, makeAPI: { _ in api },
+            store: FileStore(directory: directory), credentials: credentials, makeAPI: { _, _ in api },
             oauthClientID: "client-id", now: { localNow })
         try await controller.addAccount(token: "t", kind: .oauth)
         #expect(controller.auth == .signedIn(login: "me"))
@@ -1123,5 +1124,168 @@ struct RadarixControllerTests {
         let snapshot = try #require(try h.store.loadSnapshot())
         #expect(snapshot.status == .ok)
         #expect(snapshot.logins == ["me"])
+    }
+}
+
+private let tokenURL = "https://github.com/login/oauth/access_token"
+private let renewedAnswer = #"{"access_token":"access-b","refresh_token":"refresh-b","expires_in":28800,"refresh_token_expires_in":15897600}"#
+
+/// A controller on the real client: `oauth` answers the renewals, `github` the API requests.
+/// A request without a scripted answer fails like a network error.
+@MainActor
+private final class RenewalHarness {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let credentials = ScriptedCredentialStore()
+    let gate = Gate()
+    let oauth = StubTransport()
+    let github = StubTransport()
+    /// Expired, with a refresh token.
+    let expired = Credential(token: "access-a", kind: .oauth, refreshToken: "refresh-a", expiresAt: localNow.addingTimeInterval(-1))
+    let renewed = Credential(
+        token: "access-b", kind: .oauth, refreshToken: "refresh-b",
+        expiresAt: localNow.addingTimeInterval(28_800), refreshTokenExpiresAt: localNow.addingTimeInterval(15_897_600))
+
+    /// The expired credential, its account and settings are on disk. Renewals wait for `gate`.
+    func makeController() throws -> RadarixController {
+        let store = FileStore(directory: directory), github = github
+        var settings = AppSettings()
+        settings.accountIDs = [me]
+        try store.saveSettings(settings)
+        try store.saveAccount(account())
+        try credentials.save(expired, for: me)
+        return RadarixController(
+            store: store, credentials: credentials,
+            makeAPI: { _, tokens in GitHubClient(tokens: tokens, transport: github) },
+            oauthClientID: "client-id", oauthTransport: GatedTransport(gate: gate, inner: oauth), now: { localNow })
+    }
+
+    func cleanUp() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+@MainActor
+struct TokenRenewalControllerTests {
+    @Test func expiredTokenIsRenewedByAPass() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        let controller = try h.makeController()
+        await controller.restoreSessions()
+        #expect(controller.auth == .signedIn(login: "me"))
+        #expect(try h.credentials.load(for: me) == h.renewed)
+        #expect(await h.oauth.sent.count == 1)
+        #expect(await h.github.sent.first?.value(forHTTPHeaderField: "Authorization") == "Bearer access-b")
+    }
+
+    @Test func removedAccountIsNotSavedByARunningRenewal() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        let controller = try h.makeController()
+        let pass = Task { await controller.restoreSessions() }
+        await h.gate.waitForArrival()
+        try controller.removeAccount(me)
+        await h.gate.open()
+        // The pass waits for the renewal.
+        await pass.value
+        #expect(await h.oauth.sent.count == 1)
+        #expect(try h.credentials.load(for: me) == nil)
+    }
+
+    @Test func resetIsNotUndoneByARunningRenewal() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        let controller = try h.makeController()
+        let pass = Task { await controller.restoreSessions() }
+        await h.gate.waitForArrival()
+        try controller.resetAllData()
+        await h.gate.open()
+        await pass.value
+        #expect(await h.oauth.sent.count == 1)
+        #expect(try h.credentials.load(for: me) == nil)
+    }
+
+    @Test func newSignInWinsOverARunningRenewal() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        await h.github.enqueue("https://api.github.com/user", status: 200, body: #"{"id":42,"login":"me"}"#)
+        let controller = try h.makeController()
+        let pass = Task { await controller.restoreSessions() }
+        await h.gate.waitForArrival()
+        let new = Credential(token: "access-new", kind: .oauth, refreshToken: "refresh-new", expiresAt: localNow.addingTimeInterval(28_800))
+        try await controller.addAccount(credential: new)
+        await h.gate.open()
+        await pass.value
+        await controller.pendingRefresh?.value
+        #expect(await h.oauth.sent.count == 1)
+        #expect(try h.credentials.load(for: me) == new)
+        #expect(controller.auth == .signedIn(login: "me"))
+    }
+
+    /// Removing failed, so the account is still signed in and its rotated token must be kept.
+    @Test func failedRemovalKeepsTheRenewal() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        let controller = try h.makeController()
+        let pass = Task { await controller.restoreSessions() }
+        await h.gate.waitForArrival()
+        h.credentials.failDeletes(with: KeychainError(status: -25308), times: 2)
+        #expect(throws: KeychainError.self) { try controller.removeAccount(me) }
+        #expect(throws: KeychainError.self) { try controller.resetAllData() }
+        await h.gate.open()
+        await pass.value
+        #expect(try h.credentials.load(for: me) == h.renewed)
+        #expect(controller.auth == .signedIn(login: "me"))
+    }
+
+    @Test func failedSignInKeepsTheRenewal() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        await h.github.enqueue("https://api.github.com/user", status: 200, body: #"{"id":42,"login":"me"}"#)
+        let controller = try h.makeController()
+        let pass = Task { await controller.restoreSessions() }
+        await h.gate.waitForArrival()
+        h.credentials.failSaves(with: KeychainError(status: -25308), times: 1)
+        await #expect(throws: KeychainError.self) { try await controller.addAccount(token: "access-new", kind: .oauth) }
+        await h.gate.open()
+        await pass.value
+        #expect(try h.credentials.load(for: me) == h.renewed)
+    }
+
+    @Test func offlineAtExpiryStaysSignedIn() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        await h.oauth.enqueue(tokenURL, failure: URLError(.notConnectedToInternet))
+        let controller = try h.makeController()
+        await controller.restoreSessions()
+        #expect(controller.auth == .signedIn(login: "me"))
+        #expect(controller.syncProblem == .offline)
+        #expect(try h.credentials.load(for: me) == h.expired)
+        #expect(await h.github.sent.isEmpty)
+
+        // The next pass renews.
+        await h.oauth.enqueue(tokenURL, status: 200, body: renewedAnswer)
+        await controller.refresh()
+        #expect(controller.auth == .signedIn(login: "me"))
+        #expect(try h.credentials.load(for: me) == h.renewed)
+    }
+
+    @Test func rejectedRefreshNeedsReauth() async throws {
+        let h = RenewalHarness()
+        defer { h.cleanUp() }
+        await h.gate.open()
+        await h.oauth.enqueue(tokenURL, status: 200, body: #"{"error":"bad_refresh_token"}"#)
+        let controller = try h.makeController()
+        await controller.restoreSessions()
+        #expect(controller.auth == .needsReauth(login: "me"))
+        #expect(await h.oauth.sent.count == 1)
+        #expect(await h.github.sent.isEmpty)
     }
 }

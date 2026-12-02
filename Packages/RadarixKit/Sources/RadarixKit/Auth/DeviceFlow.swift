@@ -116,6 +116,8 @@ public struct DeviceFlow: Sendable {
             ("grant_type", "refresh_token"),
             ("refresh_token", refreshToken),
         ])
+        // A server problem says nothing about the refresh token, whatever the body claims.
+        if response.statusCode == 429 || response.statusCode >= 500 { throw DeviceFlowError.http(response.statusCode) }
         guard let body = try? JSONDecoder().decode(TokenResponse.self, from: data) else {
             throw DeviceFlowError.http(response.statusCode)
         }

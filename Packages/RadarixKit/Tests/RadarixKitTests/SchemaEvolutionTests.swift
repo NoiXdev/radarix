@@ -240,7 +240,7 @@ struct SchemaEvolutionTests {
         let controller = await MainActor.run {
             let controller = RadarixController(
                 store: store, credentials: InMemoryCredentialStore(),
-                makeAPI: { _ in StubGitHubAPI() }, oauthClientID: "client-id")
+                makeAPI: { _, _ in StubGitHubAPI() }, oauthClientID: "client-id")
             controller.updateSettings { $0.repoInfoPeriodDays = 7 }
             return controller
         }

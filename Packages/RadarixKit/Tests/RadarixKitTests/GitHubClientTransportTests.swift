@@ -13,6 +13,20 @@ private func makeClient(_ stub: StubTransport) -> GitHubClient {
     GitHubClient(token: "SECRET-TOKEN-123", transport: stub)
 }
 
+/// Hands out `first` until it is renewed, then `second`; records the rejected tokens.
+private actor TwoTokens: TokenSource {
+    private var current = "first"
+    private(set) var rejected: [String] = []
+
+    func token() async throws -> String { current }
+
+    func renew(rejected token: String) async throws -> String? {
+        rejected.append(token)
+        current = "second"
+        return current
+    }
+}
+
 @Suite struct GitHubClientTransportTests {
     @Test func sendsAuthAndApiHeaders() async throws {
         let stub = StubTransport()
@@ -282,5 +296,42 @@ private func makeClient(_ stub: StubTransport) -> GitHubClient {
         } catch let error as GitHubError {
             #expect(error == .http(304))
         }
+    }
+
+    @Test func unauthorizedRenewsAndRetriesOnce() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(base)/t", status: 401)
+        await stub.enqueue("\(base)/t", status: 200, body: #"{"id":1}"#)
+        let tokens = TwoTokens()
+        let thing: Thing = try await GitHubClient(tokens: tokens, transport: stub)
+            .send("POST", "/t", json: Data(#"{"a":1}"#.utf8))
+        #expect(thing.id == 1)
+        #expect(await tokens.rejected == ["first"])
+        let sent = await stub.sent
+        #expect(sent.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer first", "Bearer second"])
+        // The second request is the first one again, apart from the token.
+        #expect(sent.map(\.httpMethod) == ["POST", "POST"])
+        #expect(sent.map(\.httpBody) == [Data(#"{"a":1}"#.utf8), Data(#"{"a":1}"#.utf8)])
+    }
+
+    @Test func secondUnauthorizedIsNotRetried() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(base)/t", status: 401)
+        await stub.enqueue("\(base)/t", status: 401)
+        let tokens = TwoTokens()
+        await #expect(throws: GitHubError.unauthorized) {
+            let _: Thing = try await GitHubClient(tokens: tokens, transport: stub).get("/t", query: [])
+        }
+        #expect(await stub.sent.count == 2)
+        #expect(await tokens.rejected == ["first"])
+    }
+
+    @Test func staticTokenIsNotRetried() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(base)/t", status: 401)
+        await #expect(throws: GitHubError.unauthorized) {
+            let _: Thing = try await GitHubClient(tokens: StaticTokenSource("tok"), transport: stub).get("/t", query: [])
+        }
+        #expect(await stub.sent.count == 1)
     }
 }

@@ -49,10 +49,14 @@ public final class RadarixController {
 
     private let store: FileStore
     private let credentials: CredentialStore
-    private let makeAPI: @Sendable (String) -> GitHubAPI
+    private let makeAPI: @Sendable (Credential, any TokenSource) -> GitHubAPI
     private let oauthClientID: String
+    private let oauthTransport: HTTPTransport
     private let now: @Sendable () -> Date
 
+    /// The renewer of every OAuth account. Invalidate it in the same step, without a suspension
+    /// point, as the keychain call that replaces or deletes its credential.
+    @ObservationIgnored private var renewers: [AccountID: TokenRenewer] = [:]
     /// Accounts in needs-reauth because the keychain could not read their credential for now.
     /// `refresh()` loads it again.
     @ObservationIgnored private var unreadableCredentials: Set<AccountID> = []
@@ -84,13 +88,14 @@ public final class RadarixController {
     private static let log = Logger(subsystem: "dev.noix.radarix", category: "controller")
 
     public init(
-        store: FileStore, credentials: CredentialStore, makeAPI: @escaping @Sendable (String) -> GitHubAPI,
-        oauthClientID: String, now: @escaping @Sendable () -> Date = Date.init
+        store: FileStore, credentials: CredentialStore, makeAPI: @escaping @Sendable (Credential, any TokenSource) -> GitHubAPI,
+        oauthClientID: String, oauthTransport: HTTPTransport = URLSessionTransport(), now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.store = store
         self.credentials = credentials
         self.makeAPI = makeAPI
         self.oauthClientID = oauthClientID
+        self.oauthTransport = oauthTransport
         self.now = now
         // A corrupt settings file falls back to defaults (known v1 limitation).
         settings = (try? store.loadSettings()) ?? AppSettings()
@@ -179,11 +184,11 @@ public final class RadarixController {
                 if let stored { insert(configured(AccountSession(withoutCredential: stored, store: store, now: now))) }
                 continue
             }
-            let api = makeAPI(credential.token)
             if let stored {
-                insert(makeSession(account: stored, credential: credential, api: api))
+                insert(makeSession(account: stored, credential: credential))
                 continue
             }
+            let api = connect(id, credential: credential)
             // No (readable) account file: sign in with the stored credential; on failure skip it.
             do {
                 let viewer = try await api.viewer()
@@ -224,8 +229,8 @@ public final class RadarixController {
     @discardableResult
     public func addAccount(credential: Credential) async throws -> AddedAccount {
         let kind = credential.kind
-        let api = makeAPI(credential.token)
-        let viewer = try await api.viewer()
+        // Only the new session may renew the credential, once it is saved.
+        let viewer = try await makeAPI(credential, StaticTokenSource(credential.token)).viewer()
         let previous = session(for: viewer.id)
         let renewsSignIn = previous?.auth == .needsReauth
         let added = AddedAccount(
@@ -233,11 +238,14 @@ public final class RadarixController {
             renewsSignIn: renewsSignIn)
         let account = try loadOrCreateAccount(viewer, existing: previous)
         try credentials.save(credential, for: viewer.id)
+        dropRenewer(of: viewer.id)
         let outcome = added.isNew ? "new" : renewsSignIn ? "renewed" : "already signed in"
         Self.log.notice("Saved a \(kind.rawValue, privacy: .public) credential for account \(viewer.id.rawValue, privacy: .public) (\(outcome, privacy: .public))")
+        let expiry = credential.expiresAt?.formatted(.iso8601) ?? "never"
+        Self.log.notice("The credential of account \(viewer.id.rawValue, privacy: .public) expires: \(expiry, privacy: .public), can be renewed: \(credential.refreshToken != nil, privacy: .public)")
         unreadableCredentials.remove(viewer.id)
         if !settings.accountIDs.contains(viewer.id) { settings.accountIDs.append(viewer.id) }
-        let session = makeSession(account: account, credential: credential, api: api)
+        let session = makeSession(account: account, credential: credential)
         if let previous { session.adopt(from: previous) }
         insert(session)
         saveSettings()
@@ -250,15 +258,17 @@ public final class RadarixController {
         return added
     }
 
+    private var deviceFlow: DeviceFlow { DeviceFlow(clientID: oauthClientID, transport: oauthTransport, now: now) }
+
     public func startDeviceFlow() async throws -> DeviceCode {
-        try await DeviceFlow(clientID: oauthClientID).start()
+        try await deviceFlow.start()
     }
 
     /// Waits until GitHub accepts the sign-in, then adds the account. `onAccepted` runs once GitHub
     /// handed out the token, before the account is added and syncs.
     @discardableResult
     public func completeDeviceFlow(_ code: DeviceCode, onAccepted: () -> Void = {}) async throws -> AddedAccount {
-        let token = try await DeviceFlow(clientID: oauthClientID).waitForToken(code)
+        let token = try await deviceFlow.waitForToken(code)
         onAccepted()
         return try await addAccount(credential: token.credential)
     }
@@ -267,6 +277,7 @@ public final class RadarixController {
     /// adding it again resumes its settings and seen state. Another account may take over its repos.
     public func removeAccount(_ id: AccountID) throws {
         try credentials.delete(for: id)
+        dropRenewer(of: id)
         Self.log.notice("Deleted the credential of account \(id.rawValue, privacy: .public)")
         unreadableCredentials.remove(id)
         if let index = sessions.firstIndex(where: { $0.accountID == id }) {
@@ -284,6 +295,7 @@ public final class RadarixController {
     /// Deletes every credential and every file, the widget snapshot included.
     public func resetAllData() throws {
         try credentials.deleteAll()
+        for id in renewers.keys { dropRenewer(of: id) }
         Self.log.notice("Deleted every credential")
         unreadableCredentials = []
         do {
@@ -312,8 +324,26 @@ public final class RadarixController {
         return account
     }
 
-    private func makeSession(account: AccountData, credential: Credential, api: GitHubAPI) -> AccountSession {
-        configured(AccountSession(account: account, credential: credential, api: api, store: store, now: now))
+    /// A session for an account with its credential. `api` is the one `connect` already made for it, if any.
+    private func makeSession(account: AccountData, credential: Credential, api: GitHubAPI? = nil) -> AccountSession {
+        let api = api ?? connect(account.accountID, credential: credential)
+        return configured(AccountSession(account: account, credential: credential, api: api, store: store, now: now))
+    }
+
+    /// The API for a credential in the keychain. An OAuth credential gets a renewer, which takes
+    /// the place of the account's last one.
+    private func connect(_ id: AccountID, credential: Credential) -> GitHubAPI {
+        dropRenewer(of: id)
+        guard credential.kind == .oauth else { return makeAPI(credential, StaticTokenSource(credential.token)) }
+        let flow = deviceFlow
+        let renewer = TokenRenewer(
+            account: id, credential: credential, store: credentials, refresh: { try await flow.refresh($0) }, now: now)
+        renewers[id] = renewer
+        return makeAPI(credential, renewer)
+    }
+
+    private func dropRenewer(of id: AccountID) {
+        renewers.removeValue(forKey: id)?.invalidate()
     }
 
     private func configured(_ session: AccountSession) -> AccountSession {
@@ -402,7 +432,7 @@ public final class RadarixController {
             }
             unreadableCredentials.remove(id)
             guard let credential, let old = session(for: id), old.credentialKind == nil else { continue }
-            let session = makeSession(account: old.account, credential: credential, api: makeAPI(credential.token))
+            let session = makeSession(account: old.account, credential: credential)
             session.adopt(from: old)
             insert(session)
         }

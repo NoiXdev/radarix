@@ -26,7 +26,7 @@ private struct GraphQLEnvelope<T: Decodable>: Decodable {
 /// Minimal GitHub REST client: auth headers, ETag cache, rate-limit tracking, pagination.
 /// Endpoint methods live in extensions elsewhere.
 public actor GitHubClient {
-    private let token: String
+    private let tokens: any TokenSource
     private let transport: HTTPTransport
     private let baseURL: URL
     private var etags: [String: String] = [:]
@@ -34,7 +34,12 @@ public actor GitHubClient {
     public private(set) var latestRateLimit: RateLimit?
 
     public init(token: String, transport: HTTPTransport = URLSessionTransport(), baseURL: URL = URL(string: "https://api.github.com")!) {
-        self.token = token
+        self.init(tokens: StaticTokenSource(token), transport: transport, baseURL: baseURL)
+    }
+
+    /// Asks `tokens` before each request, and once more after a 401.
+    public init(tokens: any TokenSource, transport: HTTPTransport = URLSessionTransport(), baseURL: URL = URL(string: "https://api.github.com")!) {
+        self.tokens = tokens
         self.transport = transport
         self.baseURL = baseURL
     }
@@ -179,19 +184,21 @@ public actor GitHubClient {
         return url
     }
 
-    /// Sends one request. Returns nil data on 304 (only possible when `conditional`).
-    /// Never stores an ETag: callers commit it once the whole fetch succeeded. Throws mapped errors for non-2xx.
+    /// Sends one request, and after a 401 once more when there is a new token. Returns nil data on
+    /// 304 (only possible when `conditional`). Never stores an ETag: callers commit it once the
+    /// whole fetch succeeded. Throws mapped errors for non-2xx.
     private func perform(
         _ url: URL, conditional: Bool, accept: String = "application/vnd.github+json",
         method: String = "GET", body: Data? = nil, tracksRateLimit: Bool = true
     ) async throws -> (Data?, HTTPURLResponse) {
+        // First, because it may wait for a renewal: the ETag must be read after that.
+        let token = try await tokens.token()
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         let key = url.absoluteString
@@ -199,6 +206,37 @@ public actor GitHubClient {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
 
+        var (data, response) = try await transmit(request, token: token, tracksRateLimit: tracksRateLimit)
+        if response.statusCode == 401, let renewed = try await tokens.renew(rejected: token), renewed != token {
+            (data, response) = try await transmit(request, token: renewed, tracksRateLimit: tracksRateLimit)
+        }
+
+        switch response.statusCode {
+        case 200..<300:
+            return (data, response)
+        case 304:
+            return (nil, response)
+        case 401:
+            throw GitHubError.unauthorized
+        case 403:
+            if response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
+                || response.value(forHTTPHeaderField: "Retry-After") != nil {
+                throw GitHubError.rateLimited(resetAt: resetDate(response))
+            }
+            throw GitHubError.forbidden(Self.message(in: data))
+        case 404:
+            throw GitHubError.notFound
+        case 429:
+            throw GitHubError.rateLimited(resetAt: resetDate(response))
+        default:
+            throw GitHubError.http(response.statusCode)
+        }
+    }
+
+    /// One exchange with GitHub. Maps transport errors, tracks the rate limit and logs a 401.
+    private func transmit(_ request: URLRequest, token: String, tracksRateLimit: Bool) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -215,29 +253,13 @@ public actor GitHubClient {
 
         if tracksRateLimit, let limit = RateLimit(response: response) { latestRateLimit = limit }
 
-        switch response.statusCode {
-        case 200..<300:
-            return (data, response)
-        case 304:
-            return (nil, response)
-        case 401:
+        if response.statusCode == 401 {
             // Only the request id: it is what GitHub support needs. Never the token or other headers.
             let requestID = response.value(forHTTPHeaderField: "X-GitHub-Request-Id") ?? "none"
-            Self.log.error("GitHub answered 401 to \(method, privacy: .public) \(url.path, privacy: .public), request id \(requestID, privacy: .public)")
-            throw GitHubError.unauthorized
-        case 403:
-            if response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
-                || response.value(forHTTPHeaderField: "Retry-After") != nil {
-                throw GitHubError.rateLimited(resetAt: resetDate(response))
-            }
-            throw GitHubError.forbidden(Self.message(in: data))
-        case 404:
-            throw GitHubError.notFound
-        case 429:
-            throw GitHubError.rateLimited(resetAt: resetDate(response))
-        default:
-            throw GitHubError.http(response.statusCode)
+            let method = request.httpMethod ?? "GET", path = request.url?.path ?? ""
+            Self.log.error("GitHub answered 401 to \(method, privacy: .public) \(path, privacy: .public), request id \(requestID, privacy: .public)")
         }
+        return (data, response)
     }
 
     /// `Retry-After` seconds, else `X-RateLimit-Reset`, else now + 60 s.

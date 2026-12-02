@@ -63,7 +63,7 @@ final class AppModel {
         controller = RadarixController(
             store: FileStore(directory: FileStore.defaultDirectory(appGroup: Self.infoValue("RadarixAppGroup"))),
             credentials: KeychainCredentialStore(service: Self.credentialService),
-            makeAPI: { GitHubClient(token: $0) },
+            makeAPI: { _, tokens in GitHubClient(tokens: tokens) },
             oauthClientID: clientID
         )
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -313,6 +313,9 @@ final class AppModel {
                 String(localized: "Sign-in with GitHub is turned off for this app.")
             case .badClientID:
                 String(localized: "This build's GitHub sign-in is misconfigured. Use a token under Advanced.")
+            case .refreshRejected:
+                // Never shown: `TokenRenewer` turns it into `GitHubError.unauthorized`.
+                String(localized: "Something went wrong. Try again.")
             }
         case is URLError:
             // The device flow talks to github.com directly, so its network errors arrive unmapped.

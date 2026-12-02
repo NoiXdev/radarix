@@ -53,7 +53,7 @@ private final class Harness {
         let apis = apis, clock = clock
         return RadarixController(
             store: store, credentials: DenyingCredentialStore(credentials, denied: deniedLoads),
-            makeAPI: { token in apis[token] ?? StubGitHubAPI() },
+            makeAPI: { credential, _ in apis[credential.token] ?? StubGitHubAPI() },
             oauthClientID: "client-id", now: { clock.now })
     }
 
