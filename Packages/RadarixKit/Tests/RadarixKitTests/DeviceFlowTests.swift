@@ -115,7 +115,7 @@ private func code(interval: TimeInterval = 5, expiresIn: TimeInterval = 900) -> 
         let recorder = SleepRecorder()
         let token = try await makeFlow(transport: stub, recorder: recorder).waitForToken(code())
 
-        #expect(token == "gho_abc")
+        #expect(token.accessToken == "gho_abc")
         #expect(await recorder.values == [5, 10])
 
         let request = try #require(await stub.sent.first)
@@ -190,5 +190,66 @@ private func code(interval: TimeInterval = 5, expiresIn: TimeInterval = 900) -> 
         await #expect(throws: CancellationError.self) {
             try await flow.waitForToken(code())
         }
+    }
+
+    @Test func tokenAnswerKeepsRefreshToken() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(tokenURL, status: 200, body: #"{"access_token":"ghu_a","refresh_token":"ghr_r","expires_in":28800,"refresh_token_expires_in":15897600,"token_type":"bearer"}"#)
+        let token = try await makeFlow(transport: stub).waitForToken(code())
+        #expect(token == OAuthToken(
+            accessToken: "ghu_a", refreshToken: "ghr_r",
+            expiresAt: fixedNow.addingTimeInterval(28800),
+            refreshTokenExpiresAt: fixedNow.addingTimeInterval(15_897_600)))
+        #expect(token.credential == Credential(
+            token: "ghu_a", kind: .oauth, refreshToken: "ghr_r",
+            expiresAt: token.expiresAt, refreshTokenExpiresAt: token.refreshTokenExpiresAt))
+    }
+
+    @Test func tokenAnswerWithoutExpiry() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(tokenURL, status: 200, body: #"{"access_token":"gho_abc","token_type":"bearer"}"#)
+        let token = try await makeFlow(transport: stub).waitForToken(code())
+        #expect(token.refreshToken == nil)
+        #expect(token.expiresAt == nil)
+        #expect(token.refreshTokenExpiresAt == nil)
+    }
+
+    @Test func refreshSendsOnlyTheDocumentedFields() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(tokenURL, status: 200, body: #"{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800,"refresh_token_expires_in":15897600}"#)
+        let token = try await makeFlow(transport: stub).refresh("ghr_old")
+        #expect(token.accessToken == "ghu_new")
+        #expect(token.refreshToken == "ghr_new")
+        #expect(token.expiresAt == fixedNow.addingTimeInterval(28800))
+
+        let request = try #require(await stub.sent.first)
+        #expect(request.url?.absoluteString == tokenURL)
+        #expect(request.httpMethod == "POST")
+        let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
+        #expect(Set(body.split(separator: "&").map(String.init)) == [
+            "client_id=client123", "grant_type=refresh_token", "refresh_token=ghr_old",
+        ])
+    }
+
+    @Test func rejectedRefreshCarriesTheCode() async throws {
+        for status in [200, 400] {
+            let stub = StubTransport()
+            await stub.enqueue(tokenURL, status: status, body: #"{"error":"bad_refresh_token"}"#)
+            await #expect(throws: DeviceFlowError.refreshRejected("bad_refresh_token")) {
+                try await makeFlow(transport: stub).refresh("ghr_old")
+            }
+        }
+    }
+
+    @Test func serverErrorOnRefreshIsNotARejection() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(tokenURL, status: 502, body: "<html>bad gateway</html>")
+        await #expect(throws: DeviceFlowError.http(502)) { try await makeFlow(transport: stub).refresh("ghr_old") }
+    }
+
+    @Test func refreshPassesTransportErrorsThrough() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(tokenURL, failure: URLError(.notConnectedToInternet))
+        await #expect(throws: URLError(.notConnectedToInternet)) { try await makeFlow(transport: stub).refresh("ghr_old") }
     }
 }

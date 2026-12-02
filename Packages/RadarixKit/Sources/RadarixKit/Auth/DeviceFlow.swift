@@ -21,6 +21,27 @@ public enum DeviceFlowError: Error, Equatable { case expired, denied, notConfigu
     case disabled
     /// GitHub rejected the client id (`incorrect_client_credentials`, `unauthorized_client`).
     case badClientID
+    /// GitHub refused to renew the token; carries its error code, for example `bad_refresh_token`.
+    case refreshRejected(String)
+}
+
+/// What GitHub's token endpoint hands out. Deliberately not `CustomStringConvertible`, so it is never printed by accident.
+public struct OAuthToken: Sendable, Equatable {
+    public let accessToken: String
+    public let refreshToken: String?
+    public let expiresAt: Date?
+    public let refreshTokenExpiresAt: Date?
+
+    public init(accessToken: String, refreshToken: String? = nil, expiresAt: Date? = nil, refreshTokenExpiresAt: Date? = nil) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.refreshTokenExpiresAt = refreshTokenExpiresAt
+    }
+
+    public var credential: Credential {
+        Credential(token: accessToken, kind: .oauth, refreshToken: refreshToken, expiresAt: expiresAt, refreshTokenExpiresAt: refreshTokenExpiresAt)
+    }
 }
 
 /// GitHub OAuth device flow. Talks to github.com directly through the injected transport.
@@ -66,7 +87,7 @@ public struct DeviceFlow: Sendable {
         )
     }
 
-    public func waitForToken(_ code: DeviceCode) async throws -> String {
+    public func waitForToken(_ code: DeviceCode) async throws -> OAuthToken {
         var interval = code.interval
         while true {
             if now() >= code.expiresAt { throw DeviceFlowError.expired }
@@ -79,13 +100,38 @@ public struct DeviceFlow: Sendable {
             guard response.statusCode == 200,
                   let body = try? JSONDecoder().decode(TokenResponse.self, from: data)
             else { throw DeviceFlowError.http(response.statusCode) }
-            if let token = body.accessToken { return token }
+            if let token = oauthToken(from: body) { return token }
             switch body.error {
             case "authorization_pending": continue
             case "slow_down": interval = body.interval.map(TimeInterval.init) ?? interval + 5
             default: throw Self.error(for: body.error, status: response.statusCode)
             }
         }
+    }
+
+    /// Swaps a refresh token for a new access token. GitHub invalidates the old refresh token.
+    public func refresh(_ refreshToken: String) async throws -> OAuthToken {
+        let (data, response) = try await post(Self.tokenURL, fields: [
+            ("client_id", clientID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refreshToken),
+        ])
+        guard let body = try? JSONDecoder().decode(TokenResponse.self, from: data) else {
+            throw DeviceFlowError.http(response.statusCode)
+        }
+        if response.statusCode == 200, let token = oauthToken(from: body) { return token }
+        if let code = body.error { throw DeviceFlowError.refreshRejected(code) }
+        throw DeviceFlowError.http(response.statusCode)
+    }
+
+    private func oauthToken(from body: TokenResponse) -> OAuthToken? {
+        guard let access = body.accessToken else { return nil }
+        let issued = now()
+        return OAuthToken(
+            accessToken: access,
+            refreshToken: body.refreshToken,
+            expiresAt: body.expiresIn.map { issued.addingTimeInterval(TimeInterval($0)) },
+            refreshTokenExpiresAt: body.refreshTokenExpiresIn.map { issued.addingTimeInterval(TimeInterval($0)) })
     }
 
     private static func error(for code: String?, status: Int) -> DeviceFlowError {
@@ -129,8 +175,14 @@ public struct DeviceFlow: Sendable {
 
     private struct TokenResponse: Decodable {
         let accessToken: String?
+        let refreshToken: String?
+        let expiresIn: Int?
+        let refreshTokenExpiresIn: Int?
         let error: String?
         let interval: Int?
-        enum CodingKeys: String, CodingKey { case accessToken = "access_token", error, interval }
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token", refreshToken = "refresh_token", expiresIn = "expires_in"
+            case refreshTokenExpiresIn = "refresh_token_expires_in", error, interval
+        }
     }
 }

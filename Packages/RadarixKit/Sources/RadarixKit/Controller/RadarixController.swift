@@ -217,7 +217,14 @@ public final class RadarixController {
     /// signed in to that one; the caller tells the user instead of closing silently.
     @discardableResult
     public func addAccount(token: String, kind: CredentialKind) async throws -> AddedAccount {
-        let api = makeAPI(token)
+        try await addAccount(credential: Credential(token: token, kind: kind))
+    }
+
+    /// Adds the account the credential belongs to, keeping its refresh token and expiry.
+    @discardableResult
+    public func addAccount(credential: Credential) async throws -> AddedAccount {
+        let kind = credential.kind
+        let api = makeAPI(credential.token)
         let viewer = try await api.viewer()
         let previous = session(for: viewer.id)
         let renewsSignIn = previous?.auth == .needsReauth
@@ -225,7 +232,6 @@ public final class RadarixController {
             accountID: viewer.id, login: viewer.login, isNew: !settings.accountIDs.contains(viewer.id),
             renewsSignIn: renewsSignIn)
         let account = try loadOrCreateAccount(viewer, existing: previous)
-        let credential = Credential(token: token, kind: kind)
         try credentials.save(credential, for: viewer.id)
         let outcome = added.isNew ? "new" : renewsSignIn ? "renewed" : "already signed in"
         Self.log.notice("Saved a \(kind.rawValue, privacy: .public) credential for account \(viewer.id.rawValue, privacy: .public) (\(outcome, privacy: .public))")
@@ -254,7 +260,7 @@ public final class RadarixController {
     public func completeDeviceFlow(_ code: DeviceCode, onAccepted: () -> Void = {}) async throws -> AddedAccount {
         let token = try await DeviceFlow(clientID: oauthClientID).waitForToken(code)
         onAccepted()
-        return try await addAccount(token: token, kind: .oauth)
+        return try await addAccount(credential: token.credential)
     }
 
     /// Deletes the account's credential and drops it from the list; its account file stays, so

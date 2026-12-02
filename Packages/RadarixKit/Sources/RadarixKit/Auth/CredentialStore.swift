@@ -7,10 +7,20 @@ public enum CredentialKind: String, Codable, Sendable { case oauth, personalToke
 public struct Credential: Codable, Sendable, Equatable {
     public let token: String
     public let kind: CredentialKind
+    /// Only GitHub Apps and OAuth apps with expiring tokens hand these out. Credentials saved by 1.3.1 and earlier have none.
+    public let refreshToken: String?
+    public let expiresAt: Date?
+    public let refreshTokenExpiresAt: Date?
 
-    public init(token: String, kind: CredentialKind) {
+    public init(
+        token: String, kind: CredentialKind,
+        refreshToken: String? = nil, expiresAt: Date? = nil, refreshTokenExpiresAt: Date? = nil
+    ) {
         self.token = token
         self.kind = kind
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.refreshTokenExpiresAt = refreshTokenExpiresAt
     }
 }
 
@@ -63,7 +73,10 @@ public struct KeychainCredentialStore: CredentialStore {
 
     public func save(_ credential: Credential, for account: AccountID) throws {
         let data = try JSONEncoder().encode(credential)
-        try delete(for: account)
+        // Update in place: a delete followed by an add leaves a window with no item.
+        let updateStatus = SecItemUpdate(baseQuery(for: account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        if updateStatus != errSecItemNotFound { try delete(for: account) }
         var query = baseQuery(for: account)
         query[kSecValueData as String] = data
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock

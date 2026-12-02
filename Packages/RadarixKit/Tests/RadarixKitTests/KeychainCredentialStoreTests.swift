@@ -24,9 +24,27 @@ import Testing
         try store.save(replacement, for: account)
         #expect(try store.load(for: account) == replacement)
 
+        let full = Credential(
+            token: "ghu_a", kind: .oauth, refreshToken: "ghr_r",
+            expiresAt: Date(timeIntervalSince1970: 1_000_000),
+            refreshTokenExpiresAt: Date(timeIntervalSince1970: 2_000_000))
+        try store.save(full, for: account)
+        #expect(try store.load(for: account) == full)
+        let newer = Credential(token: "ghu_b", kind: .oauth, refreshToken: "ghr_s")
+        try store.save(newer, for: account)
+        #expect(try store.load(for: account) == newer)
+
         try store.delete(for: account)
         #expect(try store.load(for: account) == nil)
         try store.delete(for: account) // deleting a missing item is not an error
+    }
+
+    @Test func credentialFrom131StillLoads() throws {
+        let credential = try JSONDecoder().decode(Credential.self, from: Data(#"{"token":"gho_x","kind":"oauth"}"#.utf8))
+        #expect(credential == Credential(token: "gho_x", kind: .oauth))
+        #expect(credential.refreshToken == nil)
+        #expect(credential.expiresAt == nil)
+        #expect(credential.refreshTokenExpiresAt == nil)
     }
 
     @Test func defaultServiceIsTheReleaseEntry() {
