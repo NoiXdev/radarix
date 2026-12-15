@@ -57,7 +57,7 @@ actor StubGitHubAPI: GitHubAPI {
     private var heldAssign: Int?
     private var heldAssignContinuation: CheckedContinuation<Void, Never>?
     private var assignWaiters: [CheckedContinuation<Void, Never>] = []
-    private var writeResults: [Int: [Result<Item, any Error>]] = [:]
+    private var writeResults: [Int: [Result<Item?, any Error>]] = [:]
     private var heldWrite: Int?
     private var heldWriteContinuation: CheckedContinuation<Void, Never>?
     private var writeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -102,8 +102,9 @@ actor StubGitHubAPI: GitHubAPI {
         assignResults[number, default: []] += results
     }
 
-    /// Answers of `comment` and `setState` for this item number, shared and in call order.
-    func scriptWrite(_ number: Int, _ results: Result<Item, any Error>...) {
+    /// Answers of `comment` and `setState` for this item number, shared and in call order; nil is a
+    /// write that landed but could not be read back.
+    func scriptWrite(_ number: Int, _ results: Result<Item?, any Error>...) {
         writeResults[number, default: []] += results
     }
 
@@ -290,17 +291,17 @@ actor StubGitHubAPI: GitHubAPI {
         return try (next ?? .success(ActivityPage(entries: [], olderPage: nil))).get()
     }
 
-    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item? {
         calls.append(.comment(body, number: number, repo: repo.id))
         return try await write(number)
     }
 
-    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item? {
         calls.append(.setState(change, number: number, kind: kind, repo: repo.id))
         return try await write(number)
     }
 
-    private func write(_ number: Int) async throws -> Item {
+    private func write(_ number: Int) async throws -> Item? {
         if heldWrite == number {
             heldWrite = nil
             await withCheckedContinuation { continuation in

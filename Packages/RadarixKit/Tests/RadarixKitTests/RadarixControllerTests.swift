@@ -1486,6 +1486,26 @@ struct ItemWriteControllerTests {
         #expect(controller.writingKeys.isEmpty)
     }
 
+    @Test func writeThatLandsWithoutAnswerSucceedsWithoutMark() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var before = seenRecord(commentCount: 1, updatedAt: t0)
+        before.attention = .updated
+        try await h.seed(account([repoA: [before]]))
+        await h.api.scriptWrite(1, .success(nil), .success(nil))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        try await controller.postComment("hi", on: key(1))
+        try await controller.setState(.close(.completed), of: key(1))
+
+        #expect(controller.records(in: repoA.id).first { $0.item.key == key(1) } == before)
+        #expect(controller.writingKeys.isEmpty)
+        let calls = await h.api.calls
+        #expect(calls.contains(.comment("hi", number: 1, repo: repoA.id)))
+        #expect(calls.contains(.setState(.close(.completed), number: 1, kind: .issue, repo: repoA.id)))
+    }
+
     @Test func failedWriteLeavesRecordAndClearsWritingKey() async throws {
         let h = Harness()
         defer { h.cleanUp() }

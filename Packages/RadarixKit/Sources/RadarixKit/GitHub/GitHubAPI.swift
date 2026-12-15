@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct Viewer: Sendable, Equatable {
     public let id: AccountID
@@ -63,17 +64,21 @@ public protocol GitHubAPI: Sendable {
     /// Assigns (`true`) or unassigns (`false`) `login` on the item and returns the resulting assignee
     /// logins. Throws `AssignError.notPermitted` when GitHub refuses or does not reflect the request.
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String]
-    /// Posts a comment, then returns the item as GET /issues/{n} reports it.
-    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item
+    /// Posts a comment, then returns the item as GET /issues/{n} reports it; nil when the comment
+    /// landed but that read failed. Throws only when the post itself fails.
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item?
     /// Issues: PATCH /issues/{n} {state, state_reason}. Pull requests: PATCH /pulls/{n} {state}.
-    /// Then returns the item as GET /issues/{n} reports it.
-    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item
+    /// Then returns the item as GET /issues/{n} reports it; nil when the change landed but that read
+    /// failed. Throws only when the patch itself fails.
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item?
     /// Counts, metadata and period activity for one repository, in one GraphQL query plus paging.
     func insights(for repo: RepoRef, since: Date) async throws -> RepoInsights
     func rateLimit() async -> RateLimit?
     /// Forget cached conditional-request state (ETags) for everything under this repo.
     func forgetConditionalState(for repo: RepoRef) async
 }
+
+private let writeLog = Logger(subsystem: "dev.noix.radarix", category: "github")
 
 extension GitHubClient: GitHubAPI {
     /// Only page 1 of a paged list is conditional (its ETag stands for the whole list), so every
@@ -236,14 +241,14 @@ extension GitHubClient: GitHubAPI {
     }
 
     /// Throws `ItemWriteError.notPermitted` for a 403 or 404 on the post and `.refused` for a 422.
-    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item? {
         struct Body: Encodable { let body: String }
         try await write("POST", "/repos/\(repo.owner)/\(repo.name)/issues/\(number)/comments", Body(body: body))
-        return try await item(number: number, in: repo)
+        return await itemAfterWrite(number: number, in: repo)
     }
 
     /// Throws `ItemWriteError.notPermitted` for a 403 or 404 on the patch and `.refused` for a 422.
-    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item? {
         struct Body: Encodable {
             let state: String
             /// Left out when nil; only issues send one.
@@ -257,7 +262,7 @@ extension GitHubClient: GitHubAPI {
         }
         let collection = kind == .issue ? "issues" : "pulls"
         try await write("PATCH", "/repos/\(repo.owner)/\(repo.name)/\(collection)/\(number)", body)
-        return try await item(number: number, in: repo)
+        return await itemAfterWrite(number: number, in: repo)
     }
 
     /// Sends a write whose answer is not needed. A 403 or 404 becomes `ItemWriteError.notPermitted`,
@@ -273,10 +278,19 @@ extension GitHubClient: GitHubAPI {
         }
     }
 
-    /// The item as `GET /issues/{n}` reports it; pull requests come without draft and reviewers.
-    private func item(number: Int, in repo: RepoRef) async throws -> Item {
-        let issue: IssueDTO = try await get("/repos/\(repo.owner)/\(repo.name)/issues/\(number)", query: [])
-        return issue.toItem(repo: repo.id)
+    /// The item as `GET /issues/{n}` reports it after a write that landed; pull requests come without
+    /// draft and reviewers. Nil when the read fails: the write is done, so the error must not make it
+    /// look failed (a retry would repeat it).
+    private func itemAfterWrite(number: Int, in repo: RepoRef) async -> Item? {
+        let path = "/repos/\(repo.owner)/\(repo.name)/issues/\(number)"
+        do {
+            let issue: IssueDTO = try await get(path, query: [])
+            return issue.toItem(repo: repo.id)
+        } catch {
+            // The path and the error only: never the request body or a token.
+            writeLog.notice("Reading \(path, privacy: .public) back after a write failed: \(String(describing: error), privacy: .private)")
+            return nil
+        }
     }
 
     public func rateLimit() async -> RateLimit? { latestRateLimit }

@@ -455,7 +455,7 @@ private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
         await stub.enqueue("\(issueURL)/comments", status: 201, body: #"{"id":1,"body":"hi"}"#)
         await stub.enqueue(issueURL, status: 200, body: issueJSON(comments: 4))
 
-        let item = try await GitHubClient(token: "tok", transport: stub).comment("hi", number: 7, in: repo)
+        let item = try #require(await GitHubClient(token: "tok", transport: stub).comment("hi", number: 7, in: repo))
 
         #expect(item.commentCount == 4)
         #expect(item.key == ItemKey(repo: repo.id, number: 7))
@@ -473,8 +473,8 @@ private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
         await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
         await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
 
-        let item = try await GitHubClient(token: "tok", transport: stub)
-            .setState(.close(.notPlanned), number: 7, kind: .issue, in: repo)
+        let item = try #require(await GitHubClient(token: "tok", transport: stub)
+            .setState(.close(.notPlanned), number: 7, kind: .issue, in: repo))
 
         #expect(item.status == .closed)
         let sent = await stub.sent
@@ -498,8 +498,8 @@ private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
         await stub.enqueue("https://api.github.com/repos/o/r/pulls/7", status: 200, body: #"{"number":7,"state":"open"}"#)
         await stub.enqueue(issueURL, status: 200, body: issueJSON(pull: true))
 
-        let item = try await GitHubClient(token: "tok", transport: stub)
-            .setState(.reopen, number: 7, kind: .pullRequest, in: repo)
+        let item = try #require(await GitHubClient(token: "tok", transport: stub)
+            .setState(.reopen, number: 7, kind: .pullRequest, in: repo))
 
         #expect(item.status == .open)
         #expect(item.kind == .pullRequest)
@@ -523,6 +523,29 @@ private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
             // No follow-up read after a refused write.
             #expect(await stub.sent.allSatisfy { $0.httpMethod != "GET" })
         }
+    }
+
+    @Test func commentThatLandsButCannotBeReadReturnsNil() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(issueURL)/comments", status: 201, body: #"{"id":1,"body":"hi"}"#)
+        await stub.enqueue(issueURL, status: 500)
+
+        let item = try await GitHubClient(token: "tok", transport: stub).comment("hi", number: 7, in: repo)
+
+        #expect(item == nil)
+        #expect(await stub.sent.map(\.httpMethod) == ["POST", "GET"])
+    }
+
+    @Test func closeThatLandsButCannotBeReadReturnsNil() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
+        await stub.enqueue(issueURL, failure: URLError(.notConnectedToInternet))
+
+        let item = try await GitHubClient(token: "tok", transport: stub)
+            .setState(.close(.completed), number: 7, kind: .issue, in: repo)
+
+        #expect(item == nil)
+        #expect(await stub.sent.map(\.httpMethod) == ["PATCH", "GET"])
     }
 
     @Test func otherWriteErrorsPassThrough() async throws {

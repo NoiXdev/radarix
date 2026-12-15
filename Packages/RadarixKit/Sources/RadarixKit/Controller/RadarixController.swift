@@ -645,8 +645,8 @@ public final class RadarixController {
     /// so one click cannot post twice and two writes cannot race their answers.
     public private(set) var writingKeys: Set<ItemKey> = []
 
-    /// Comments on the item with the owning account, then marks it seen as of GitHub's answer.
-    /// Throws `ItemWriteError.noOwner` when no session owns the repo or holds the item. Returns at
+    /// Comments on the item with the owning account, then marks it seen as of GitHub's answer; when
+    /// the item cannot be read back, the comment still counts as posted and nothing is marked. Throws `ItemWriteError.noOwner` when no session owns the repo or holds the item. Returns at
     /// once, without a request, while the item is in `writingKeys`.
     public func postComment(_ body: String, on key: ItemKey) async throws {
         try await write(key) { session, repo, _ in
@@ -655,7 +655,8 @@ public final class RadarixController {
     }
 
     /// Closes or reopens the item with the owning account, then stores its status and marks it seen
-    /// as of GitHub's answer. Throws `ItemWriteError.noOwner` when no session owns the repo or holds
+    /// as of GitHub's answer; when the item cannot be read back, the change still counts as done and
+    /// the record stays until the next sync. Throws `ItemWriteError.noOwner` when no session owns the repo or holds
     /// the item. Returns at once, without a request, while the item is in `writingKeys`.
     public func setState(_ change: StateChange, of key: ItemKey) async throws {
         try await write(key) { session, repo, kind in
@@ -663,9 +664,9 @@ public final class RadarixController {
         }
     }
 
-    /// Runs one own write through the owner of `key`'s repo and records GitHub's answer.
+    /// Runs one own write through the owner of `key`'s repo and records GitHub's answer, if any.
     private func write(
-        _ key: ItemKey, _ send: (AccountSession, RepoRef, ItemKind) async throws -> Item
+        _ key: ItemKey, _ send: (AccountSession, RepoRef, ItemKind) async throws -> Item?
     ) async throws {
         guard let session = owner(of: key.repo), let state = repos[key.repo],
               let kind = state.records[key.number]?.item.kind else {
@@ -673,7 +674,7 @@ public final class RadarixController {
         }
         guard writingKeys.insert(key).inserted else { return }
         defer { writingKeys.remove(key) }
-        let item = try await send(session, state.repo, kind)
+        guard let item = try await send(session, state.repo, kind) else { return }
         session.recordOwnWrite(item)
         writeSnapshot()
     }

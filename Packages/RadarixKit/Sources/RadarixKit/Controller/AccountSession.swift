@@ -410,15 +410,15 @@ public final class AccountSession {
         try await api.setAssigned(assigned, login: login, number: number, in: repo)
     }
 
-    /// Comments on the item on GitHub; returns the item as GitHub reports it afterwards.
-    /// Does not touch the sync state: pass the answer to `recordOwnWrite`.
-    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+    /// Comments on the item on GitHub; returns the item as GitHub reports it afterwards, nil when it
+    /// could not be read back. Does not touch the sync state: pass the answer to `recordOwnWrite`.
+    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item? {
         try await api.comment(body, number: number, in: repo)
     }
 
-    /// Closes or reopens the item on GitHub; returns the item as GitHub reports it afterwards.
-    /// Does not touch the sync state: pass the answer to `recordOwnWrite`.
-    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+    /// Closes or reopens the item on GitHub; returns the item as GitHub reports it afterwards, nil
+    /// when it could not be read back. Does not touch the sync state: pass the answer to `recordOwnWrite`.
+    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item? {
         try await api.setState(change, number: number, kind: kind, in: repo)
     }
 
@@ -557,8 +557,8 @@ private struct RejectingAPI: GitHubAPI {
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String] {
         throw GitHubError.unauthorized
     }
-    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item { throw GitHubError.unauthorized }
-    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item? { throw GitHubError.unauthorized }
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item? {
         throw GitHubError.unauthorized
     }
     func insights(for repo: RepoRef, since: Date) async throws -> RepoInsights { throw GitHubError.unauthorized }
