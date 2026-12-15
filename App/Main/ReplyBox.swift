@@ -3,14 +3,14 @@ import SwiftUI
 
 /// A Markdown comment, and closing or reopening, for one item with the account that owns its
 /// repository. Hidden when no account owns it. Everything is disabled, with a progress indicator,
-/// while a write for the item runs. A failed write keeps the text and shows why below.
+/// while a write for the item runs. The text is the item's draft in `AppModel`: a failed write keeps
+/// it and shows why below, and it is there again when the item is selected again.
 struct ReplyBox: View {
     let key: ItemKey
     /// Called after a write went through, so the activity can load again.
     let onWrote: () -> Void
 
     @Environment(AppModel.self) private var model
-    @State private var text = ""
     @State private var errorMessage: String?
     /// Set from the click until this view's write returns. `writingKeys` holds the key only once
     /// the request starts, and also covers a write started elsewhere.
@@ -21,6 +21,12 @@ struct ReplyBox: View {
     private var controller: RadarixController { model.controller }
 
     private var item: Item? { controller.repos[key.repo]?.records[key.number]?.item }
+
+    private var text: String { model.replyDrafts[key] }
+
+    private var draft: Binding<String> {
+        Binding(get: { model.replyDrafts[key] }, set: { model.replyDrafts[key] = $0 })
+    }
 
     private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -43,7 +49,9 @@ struct ReplyBox: View {
                     }
                     Button("Comment") {
                         let body = text
-                        write { try await controller.postComment(body, on: key) } onSuccess: { text = "" }
+                        write { try await controller.postComment(body, on: key) } onSuccess: {
+                            model.replyDrafts.removeSent(body, for: key)
+                        }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(isBlank)
@@ -71,7 +79,7 @@ struct ReplyBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .hidden()
         .overlay {
-            TextEditor(text: $text)
+            TextEditor(text: draft)
                 .scrollContentBackground(.hidden)
         }
         .font(.body)
@@ -104,7 +112,7 @@ struct ReplyBox: View {
     }
 
     /// Runs one write. Success, including a write whose item could not be read back, reports to
-    /// `onWrote`; a failure leaves the text as it is.
+    /// `onWrote`; a failure leaves the draft as it is, also when the selection changed meanwhile.
     private func write(
         _ send: @escaping @MainActor () async throws -> Void, onSuccess: @escaping @MainActor () -> Void
     ) {

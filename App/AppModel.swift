@@ -33,6 +33,9 @@ final class AppModel {
     /// The last assign failure nobody else showed: from the context menu, or from an inline
     /// button whose view was gone. The main window shows it as an alert and clears it.
     var assignFailure: AssignFailure?
+    /// Reply text not sent yet, per item. Kept here rather than in the reply box, so switching items
+    /// while a write runs, or a write that fails, never loses what was typed.
+    var replyDrafts = ReplyDrafts()
 
     /// Set by the app delegate: brings the Dock icon in step with the open windows and the setting.
     @ObservationIgnored var updateDockIcon: @MainActor () -> Void = {}
@@ -230,11 +233,13 @@ final class AppModel {
 
     private func clearSession() {
         navigation = nil
+        replyDrafts.removeAll()
         notifications.removeAll()
     }
 
-    /// Drops the notifications of `repos` and a pending link into one of them.
+    /// Drops the notifications of `repos`, a pending link into one of them and their reply drafts.
     private func clear(repos: Set<RepoID>) {
+        replyDrafts.removeAll(inRepos: repos)
         switch navigation {
         case .item(let key) where repos.contains(key.repo):
             navigation = nil
