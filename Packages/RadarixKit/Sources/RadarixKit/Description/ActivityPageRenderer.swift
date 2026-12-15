@@ -93,7 +93,7 @@ public enum ActivityPageRenderer {
     }
 
     private static func chip(_ name: String, _ colorHex: String?) -> String {
-        guard let colorHex, colorHex.count == 6, colorHex.allSatisfy(\.isHexDigit) else {
+        guard let colorHex, colorHex.count == 6, colorHex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             return "<span class=\"chip\">\(escape(name))</span>"
         }
         let style = "--c: #\(colorHex)"

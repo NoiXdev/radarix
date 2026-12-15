@@ -28,7 +28,9 @@ public struct FilterSet: Codable, Sendable, Equatable {
         reviewRequested = try c.decodeIfPresent(Bool.self, forKey: .reviewRequested) ?? defaults.reviewRequested
         pullRequests = try c.decodeIfPresent(Bool.self, forKey: .pullRequests) ?? defaults.pullRequests
         issues = try c.decodeIfPresent(Bool.self, forKey: .issues) ?? defaults.issues
-        labels = try c.decodeIfPresent(Set<String>.self, forKey: .labels) ?? defaults.labels
+        // Lowercased like a selection made in the app, so an entry stored any other way still matches.
+        let storedLabels = try c.decodeIfPresent(Set<String>.self, forKey: .labels) ?? defaults.labels
+        labels = Set(storedLabels.map { $0.lowercased() })
     }
 
     /// The one filter predicate: groups are ANDed, flags inside a group ORed. Callers derive the facts from their own data.

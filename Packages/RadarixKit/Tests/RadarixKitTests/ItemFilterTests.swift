@@ -110,6 +110,13 @@ struct ItemFilterTests {
         #expect(filter.labels.isEmpty)
     }
 
+    @Test func storedMixedCaseLabelIsLowercasedAndStillMatches() throws {
+        let filter = try JSONDecoder().decode(FilterSet.self, from: Data(#"{"labels":["Bug"]}"#.utf8))
+        #expect(filter.labels == ["bug"])
+        let records = [record(1, .new, labels: [Label(name: "BUG", colorHex: nil)]), record(2, .new)]
+        #expect(numbers(ItemFilter.visible(records, filter: filter, viewers: ViewerLogins(["me"]), scope: .all)) == [1])
+    }
+
     @Test func defaultFilterShowsNewAndUpdatedHidesSeen() {
         let records = [record(1, .new), record(2, .updated), record(3, .seen)]
         #expect(Set(visible(records)) == [1, 2])

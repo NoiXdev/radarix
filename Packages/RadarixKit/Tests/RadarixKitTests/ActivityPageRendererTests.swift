@@ -46,6 +46,41 @@ struct ActivityPageRendererTests {
         #expect(!page.contains("--c:"))
     }
 
+    @Test func fullwidthHexDigitsAreNotAColor() {
+        let page = render([entry(.labeled(name: "x", colorHex: "\u{FF46}\u{FF46}\u{FF10}\u{FF10}\u{FF10}\u{FF10}"))])
+        #expect(!page.contains("--c:"))
+        #expect(page.contains("<span class=\"chip\">x</span>"))
+    }
+
+    @Test func reviewHeadingIsEscaped() {
+        let page = render([entry(.review(state: "<b>\"approved", html: nil, text: "ok"))])
+        #expect(page.contains("<span class=\"what\">&lt;b&gt;&quot;approved</span>"))
+        #expect(!page.contains("<b>\"approved"))
+    }
+
+    @Test func linkURLIsEscapedInTheHref() throws {
+        let url = try #require(URL(string: "https://github.com/o/r/commit/a\"b'c?d=1&e=2"))
+        let page = render([entry(.referencedCommit(sha: "abc", url: url))])
+        let start = try #require(page.range(of: "<a href=\"")).upperBound
+        let href = String(page[start...].prefix { $0 != "\"" })
+        #expect(href.hasPrefix("https://github.com/o/r/commit/a"))
+        #expect(href.hasSuffix("&#39;c?d=1&amp;e=2"))
+        #expect(!href.contains("'"))
+        #expect(!href.contains("<"))
+        #expect(page.contains("\(href)\">event</a>"))
+    }
+
+    @Test func unlabeledRendersItsChip() {
+        let page = render([entry(.unlabeled(name: "<bug>", colorHex: "00ff00"))])
+        #expect(page.contains("class=\"event\""))
+        #expect(page.contains("<span class=\"chip tinted\" style=\"--c: #00ff00\">&lt;bug&gt;</span>"))
+    }
+
+    @Test func emptyDescriptionAddsNoOpeningCard() {
+        #expect(!render([], description: "").contains("card opening"))
+        #expect(render([], description: "<p>x</p>").contains("card opening"))
+    }
+
     @Test func keepsThePolicyOfTheDescriptionPage() throws {
         let reference = DescriptionPage.html(body: "")
         let marker = "Content-Security-Policy\" content=\""
