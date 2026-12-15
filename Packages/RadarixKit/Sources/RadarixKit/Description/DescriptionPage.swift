@@ -60,13 +60,18 @@ public enum DescriptionPage {
     /// form target or `<base>`, and a stylesheet with the system font, light and dark mode, and
     /// GitHub-like code blocks, tables, task lists and images.
     public static func html(body: String) -> String {
+        html(body: body, extraCSS: "")
+    }
+
+    /// The same page with `extraCSS` appended to the stylesheet. The policy is unchanged.
+    public static func html(body: String, extraCSS: String) -> String {
         """
         <!doctype html>
         <html>
         <head>
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(policy)">
-        <style>\(stylesheet)</style>
+        <style>\(stylesheet)\(extraCSS)</style>
         </head>
         <body>\(body)</body>
         </html>
