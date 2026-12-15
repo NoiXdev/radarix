@@ -80,7 +80,8 @@ struct TimelineEntryDTO: Decodable {
 
 /// One timeline entry with the fields the activity shows, as in GitHub's "Timeline events" docs.
 /// Like `TimelineEntryDTO`, everything is optional and timestamps and URLs stay strings, so an
-/// unknown or odd entry never fails the page. `bodyHtml` needs `application/vnd.github.html+json`.
+/// unknown or odd entry never fails the page. `bodyHtml` needs `application/vnd.github.full+json`
+/// (or `html+json`, which then leaves out `body`).
 struct TimelineItemDTO: Decodable {
     struct User: Decodable {
         let login: String?

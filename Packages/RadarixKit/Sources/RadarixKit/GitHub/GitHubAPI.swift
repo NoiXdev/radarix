@@ -156,21 +156,36 @@ extension GitHubClient: GitHubAPI {
         return html
     }
 
-    /// Pages of up to 100 raw entries with bodies as HTML. Without `page`, page 1 is fetched and,
-    /// when it names a `rel="last"`, that page instead. `olderPage` is the page's `rel="prev"`.
+    /// A newest timeline page with fewer raw entries than this is shown together with the page before.
+    private static let shortTimelinePage = 20
+
+    /// Pages of up to 100 raw entries with bodies as HTML and as text (`full+json`; `html+json`
+    /// would send no `body`). `olderPage` is the `rel="prev"` of the earliest page returned.
+    ///
+    /// Without `page`, page 1 is fetched and, when it names a `rel="last"`, that page instead. When
+    /// that newest page is short, the page before it is added in front, so "Load older" never
+    /// opens on a nearly empty page. A commit run across the two pages folds into one entry.
     public func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage {
         let path = "/repos/\(repo.owner)/\(repo.name)/issues/\(number)/timeline"
-        let html = "application/vnd.github.html+json"
         func fetch(_ page: Int?) async throws -> (elements: [TimelineItemDTO], links: [String: URL]) {
-            try await getPage(path, query: page.map { [URLQueryItem(name: "page", value: String($0))] } ?? [], accept: html)
+            try await getPage(
+                path, query: page.map { [URLQueryItem(name: "page", value: String($0))] } ?? [],
+                accept: "application/vnd.github.full+json")
         }
-        var fetched = try await fetch(page)
-        if page == nil, let last = fetched.links["last"].map(Self.pageNumber), last > 1 {
-            fetched = try await fetch(last)
+        let first = try await fetch(page)
+        var newest = first
+        if page == nil, let last = first.links["last"].map(Self.pageNumber), last > 1 {
+            newest = try await fetch(last)
         }
-        return ActivityPage(
-            entries: ActivityTimeline.entries(from: fetched.elements, repo: repo),
-            olderPage: fetched.links["prev"].map(Self.pageNumber))
+        var items = newest.elements
+        var olderPage = newest.links["prev"].map(Self.pageNumber)
+        if page == nil, items.count < Self.shortTimelinePage, let previous = olderPage {
+            // `first` is page 1 whenever the newest page has a previous one.
+            let earlier = try await previous == 1 ? first : fetch(previous)
+            items = earlier.elements + items
+            olderPage = earlier.links["prev"].map(Self.pageNumber)
+        }
+        return ActivityPage(entries: ActivityTimeline.entries(from: items, repo: repo), olderPage: olderPage)
     }
 
     /// The `page` query value of a `Link` URL; GitHub may leave it out of the link to page 1.

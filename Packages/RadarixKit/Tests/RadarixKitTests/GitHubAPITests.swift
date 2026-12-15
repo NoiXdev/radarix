@@ -9,6 +9,23 @@ private func makeClient(_ stub: StubTransport) -> GitHubClient {
     GitHubClient(token: "tok", transport: stub)
 }
 
+private func timelineURL(page: Int?) -> String {
+    "\(base)/repos/octo/hello-world/issues/7/timeline?" + (page.map { "page=\($0)&" } ?? "") + "per_page=100"
+}
+
+/// A `Link` header as GitHub sends it for the timeline: `/repositories/<id>/` URLs.
+private func links(prev: Int? = nil, next: Int? = nil, last: Int? = nil) -> [String: String] {
+    let rels = [("prev", prev), ("next", next), ("last", last)].compactMap { rel, page in
+        page.map { "<\(base)/repositories/1296269/issues/7/timeline?per_page=100&page=\($0)>; rel=\"\(rel)\"" }
+    }
+    return ["Link": rels.joined(separator: ", ")]
+}
+
+/// `reopened` entries whose ids are the given numbers.
+private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
+    ids.map { #"{"event":"reopened","id":\#($0),"created_at":"2026-11-24T08:00:00Z"}"# }
+}
+
 @Suite struct GitHubAPITests {
     @Test func viewerDecodes() async throws {
         let stub = StubTransport()
@@ -212,29 +229,73 @@ private func makeClient(_ stub: StubTransport) -> GitHubClient {
         #expect(await client.rateLimit()?.remaining == 4990)
     }
 
-    @Test func timelinePageAsksForHTMLAndNewestPage() async throws {
+    @Test func timelinePageAsksForFullBodiesAndNewestPage() async throws {
         let stub = StubTransport()
-        let first = "\(base)/repos/octo/hello-world/issues/7/timeline?per_page=100"
-        let last = "\(base)/repos/octo/hello-world/issues/7/timeline?page=3&per_page=100"
-        await stub.enqueue(first, status: 200, headers: [
-            "Link": #"<\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=2>; rel="next", <\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=3>; rel="last""#,
-        ], body: #"[{"event":"commented","id":1,"body":"old","created_at":"2026-11-24T08:00:00Z"}]"#)
-        await stub.enqueue(last, status: 200, headers: [
-            "Link": #"<\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=2>; rel="prev", <\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=1>; rel="first""#,
-        ], body: #"[{"event":"commented","id":2,"body":"new","body_html":"<p>new</p>","created_at":"2026-11-25T08:00:00Z"}]"#)
+        let first = timelineURL(page: nil)
+        let last = timelineURL(page: 3)
+        await stub.enqueue(first, status: 200, headers: links(next: 2, last: 3),
+                           body: #"[{"event":"commented","id":1,"body":"old","created_at":"2026-11-24T08:00:00Z"}]"#)
+        // Exactly 20 raw entries: not short, so page 2 is not fetched.
+        let newest = [#"{"event":"commented","id":2,"body":"new","body_html":"<p>new</p>","created_at":"2026-11-25T08:00:00Z"}"#]
+            + reopenedJSON(3...21)
+        await stub.enqueue(last, status: 200, headers: links(prev: 2), body: "[\(newest.joined(separator: ","))]")
 
         let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
 
         #expect(page.olderPage == 2)
-        #expect(page.entries.map(\.kind) == [.comment(html: "<p>new</p>", text: "new")])
+        #expect(page.entries.count == 20)
+        #expect(page.entries.first?.kind == .comment(html: "<p>new</p>", text: "new"))
         let sent = await stub.sent
         #expect(sent.map { $0.url?.absoluteString } == [first, last])
         for request in sent {
-            #expect(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.html+json")
+            #expect(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.full+json")
             #expect(request.value(forHTTPHeaderField: "If-None-Match") == nil)
             let query = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
             #expect(query.contains(URLQueryItem(name: "per_page", value: "100")))
         }
+    }
+
+    @Test func shortNewestPageIsFilledWithThePageBefore() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(timelineURL(page: nil), status: 200, headers: links(next: 2, last: 3), body: "[]")
+        await stub.enqueue(timelineURL(page: 3), status: 200, headers: links(prev: 2),
+                           body: "[\(reopenedJSON(101...101).joined(separator: ","))]")
+        await stub.enqueue(timelineURL(page: 2), status: 200, headers: links(prev: 1, next: 3, last: 3),
+                           body: "[\(reopenedJSON(1...100).joined(separator: ","))]")
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
+
+        #expect(page.entries.map(\.id) == (1...101).map(String.init))
+        #expect(page.olderPage == 1)
+        #expect(await stub.sent.map { $0.url?.absoluteString } == [timelineURL(page: nil), timelineURL(page: 3), timelineURL(page: 2)])
+    }
+
+    @Test func shortNewestPageFilledWithPageOneHasNoOlderPage() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(timelineURL(page: nil), status: 200, headers: links(next: 2, last: 2),
+                           body: "[\(reopenedJSON(1...100).joined(separator: ","))]")
+        await stub.enqueue(timelineURL(page: 2), status: 200, headers: links(prev: 1),
+                           body: "[\(reopenedJSON(101...101).joined(separator: ","))]")
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
+
+        #expect(page.entries.map(\.id) == (1...101).map(String.init))
+        #expect(page.olderPage == nil)
+        // Page 1 was already fetched first: no second request for it.
+        #expect(await stub.sent.count == 2)
+    }
+
+    @Test func shortNewestPageFoldsACommitRunAcrossBothPages() async throws {
+        let stub = StubTransport()
+        let commits = (1...100).map { #"{"event":"committed","sha":"c\#($0)"}"# }
+        await stub.enqueue(timelineURL(page: nil), status: 200, headers: links(next: 2, last: 2),
+                           body: "[\(commits.joined(separator: ","))]")
+        await stub.enqueue(timelineURL(page: 2), status: 200, headers: links(prev: 1),
+                           body: #"[{"event":"committed","sha":"c101"}]"#)
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
+
+        #expect(page.entries.map(\.kind) == [.commits(count: 101)])
     }
 
     @Test func timelinePageOnASinglePageHasNoOlderPage() async throws {
