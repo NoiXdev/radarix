@@ -1414,7 +1414,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hat ein Label hinzugefügt:"
+            "value" : "hat ein Label hinzugefügt"
           }
         },
         "en" : {
@@ -5486,7 +5486,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hat ein Label entfernt:"
+            "value" : "hat ein Label entfernt"
           }
         },
         "en" : {
