@@ -40,15 +40,19 @@ struct ItemRow: View {
                 Text(verbatim: item.title)
                     .lineLimit(2)
                 HStack(spacing: 6) {
-                    if showsRepo {
-                        Text(verbatim: entry.repo.name)
+                    // Repository, number and time come first; in a narrow row the labels truncate.
+                    HStack(spacing: 6) {
+                        if showsRepo {
+                            Text(verbatim: entry.repo.name)
+                        }
+                        Text(verbatim: "#\(item.key.number)")
+                        if item.isDraft { Text("Draft") }
+                        RelativeTime(date: item.updatedAt)
+                        if showsBotBadge, let bot = item.author.botDisplayName {
+                            BotBadge(name: bot)
+                        }
                     }
-                    Text(verbatim: "#\(item.key.number)")
-                    if item.isDraft { Text("Draft") }
-                    RelativeTime(date: item.updatedAt)
-                    if showsBotBadge, let bot = item.author.botDisplayName {
-                        BotBadge(name: bot)
-                    }
+                    .layoutPriority(1)
                     if !item.labels.isEmpty {
                         LabelChips(labels: item.labels, limit: 3)
                     }

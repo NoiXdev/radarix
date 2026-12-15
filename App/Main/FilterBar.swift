@@ -45,8 +45,7 @@ struct FilterBar: View {
                     Label {
                         Text(verbatim: choice.name)
                     } icon: {
-                        Image(systemName: "circle.fill")
-                            .foregroundStyle(choice.colorHex.flatMap { Color(hex: $0) } ?? .secondary)
+                        colorDot(choice.colorHex.flatMap { Color(hex: $0) })
                     }
                 }
             }
@@ -76,6 +75,18 @@ struct FilterBar: View {
                 if isOn { filter.labels.insert(choice.key) } else { filter.labels.remove(choice.key) }
             }
         )
+    }
+
+    /// A dot in the label's color, gray without one. Menus draw symbol images as templates, in the
+    /// text color, so the dot is a bitmap that is not one.
+    private func colorDot(_ color: Color?) -> Image {
+        let image = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+            (color.map { NSColor($0) } ?? .secondaryLabelColor).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return Image(nsImage: image)
     }
 
     private var separator: some View {

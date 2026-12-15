@@ -16,7 +16,8 @@ struct ItemDetail: View {
 
     /// Bumped after a reply or a close or reopen: the activity loads again.
     @State private var writes = 0
-    /// The natural height of the fields and buttons; their scroll view grows to it, up to its cap.
+    /// The natural height of the fields and buttons; their scroll view grows to it, up to its cap,
+    /// and gives way first in a short window.
     @State private var topHeight: CGFloat = 0
 
     var body: some View {
@@ -24,16 +25,19 @@ struct ItemDetail: View {
             ScrollView {
                 top.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
             }
-            .frame(height: min(topHeight, 260))
+            .frame(maxHeight: min(topHeight, 260))
             Divider()
-            // `.id` gives each selection fresh views: no older activity, text or failure shows.
+            // `.id` gives each selection fresh views: no older activity or failure shows. The reply
+            // text is the item's own draft, kept by the model.
             ActivityView(key: item.key, reloads: writes)
                 .id(item.key)
-                .frame(minHeight: 160, maxHeight: .infinity)
+                .frame(minHeight: 100, maxHeight: .infinity)
             Divider()
+            // Never squeezed: Comment and Close stay visible down to the window's minimum height.
             ReplyBox(key: item.key, onWrote: { writes += 1 })
                 .id(item.key)
                 .padding(12)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
