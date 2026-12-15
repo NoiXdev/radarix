@@ -5,10 +5,10 @@ import Testing
 private func record(
     _ number: Int, _ attention: Attention, repo: Int64 = 1, kind: ItemKind = .issue, status: ItemStatus = .open,
     author: String = "alice", bot: Bool = false, assignees: [String] = [], reviewers: [String] = [],
-    updatedAt: Date = t0
+    labels: [Label] = [], updatedAt: Date = t0
 ) -> ItemRecord {
     var item = Item.fixture(
-        repo: repo, number: number, kind: kind, author: author, status: status,
+        repo: repo, number: number, kind: kind, author: author, status: status, labels: labels,
         assignees: assignees, requestedReviewers: reviewers, updatedAt: updatedAt)
     if bot { item.author = Actor(login: "\(author)[bot]", apiType: "Bot") }
     return ItemRecord(item: item, attention: attention, seenAt: attention == .seen ? updatedAt : nil, commentsAtSeen: 0)
@@ -47,10 +47,67 @@ struct ItemFilterTests {
                 ItemStateEngine.isListed(r) && filter.matches(
                     attention: r.attention, kind: r.item.kind, isUnassigned: r.item.assignees.isEmpty,
                     isAssignedToViewer: r.item.assignees.contains(where: viewers.contains),
-                    isReviewRequestedFromViewer: r.item.requestedReviewers.contains(where: viewers.contains))
+                    isReviewRequestedFromViewer: r.item.requestedReviewers.contains(where: viewers.contains),
+                    labelNames: r.item.labels.map(\.name))
             }.map(\.item.key.number))
             #expect(viaFilter == direct)
         }
+    }
+
+    @Test func labelFilterMatchesAnySelectedLabelCaseInsensitively() {
+        let records = [
+            record(1, .new, labels: [Label(name: "Bug", colorHex: nil)]),
+            record(2, .new, labels: [Label(name: "ui", colorHex: nil)]),
+            record(3, .new),
+        ]
+        #expect(visible(records) { $0.labels = ["bug", "docs"] } == [1])
+    }
+
+    @Test func emptyLabelSelectionDoesNotFilter() {
+        let records = [
+            record(1, .new, labels: [Label(name: "Bug", colorHex: nil)]),
+            record(2, .new, labels: [Label(name: "ui", colorHex: nil)]),
+            record(3, .new),
+        ]
+        #expect(Set(visible(records)) == [1, 2, 3])
+    }
+
+    @Test func labelChoicesMergeNamesAcrossReposAndKeepFirstColor() {
+        let records = [
+            record(1, .new, repo: 1, labels: [Label(name: "Bug", colorHex: "ff0000")], updatedAt: t2),
+            record(2, .new, repo: 2, labels: [Label(name: "bug", colorHex: "00ff00"), Label(name: "ui", colorHex: nil)], updatedAt: t1),
+        ]
+        let choices = ItemFilter.labelChoices(records, filter: FilterSet(), viewers: ViewerLogins(["me"]), scope: .all)
+        #expect(choices == [
+            LabelChoice(key: "bug", name: "Bug", colorHex: "ff0000"),
+            LabelChoice(key: "ui", name: "ui", colorHex: nil),
+        ])
+    }
+
+    @Test func labelChoicesKeepSelectedLabelsThatNoItemHas() {
+        let records = [record(1, .new, labels: [Label(name: "bug", colorHex: nil)])]
+        var filter = FilterSet()
+        filter.labels = ["gone"]
+        let choices = ItemFilter.labelChoices(records, filter: filter, viewers: ViewerLogins(["me"]), scope: .all)
+        #expect(choices.contains(LabelChoice(key: "gone", name: "gone", colorHex: nil)))
+        #expect(ItemFilter.visible(records, filter: filter, viewers: ViewerLogins(["me"]), scope: .all).isEmpty)
+    }
+
+    @Test func labelChoicesIgnoreTheLabelSelectionButHonourOtherFilters() {
+        let records = [
+            record(1, .new, kind: .issue, labels: [Label(name: "bug", colorHex: nil)]),
+            record(2, .new, kind: .pullRequest, labels: [Label(name: "ui", colorHex: nil)]),
+        ]
+        var filter = FilterSet()
+        filter.issues = true
+        filter.labels = ["bug"]
+        let choices = ItemFilter.labelChoices(records, filter: filter, viewers: ViewerLogins(["me"]), scope: .all)
+        #expect(choices.map(\.key) == ["bug"])
+    }
+
+    @Test func filterSetWithoutLabelsKeyDecodesEmpty() throws {
+        let filter = try JSONDecoder().decode(FilterSet.self, from: Data(#"{"new":true}"#.utf8))
+        #expect(filter.labels.isEmpty)
     }
 
     @Test func defaultFilterShowsNewAndUpdatedHidesSeen() {

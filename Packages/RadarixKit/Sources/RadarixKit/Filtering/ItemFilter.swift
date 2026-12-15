@@ -8,11 +8,13 @@ public struct FilterSet: Codable, Sendable, Equatable {
     public var unassigned = false, assignedToMe = false, reviewRequested = false
     /// Kind. Both false = both kinds.
     public var pullRequests = false, issues = false
+    /// Labels, as lowercased names. Empty = no constraint.
+    public var labels: Set<String> = []
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case new, updated, unassigned, assignedToMe, reviewRequested, pullRequests, issues
+        case new, updated, unassigned, assignedToMe, reviewRequested, pullRequests, issues, labels
     }
 
     /// Tolerant: a missing key keeps its default, so older or partial files still load.
@@ -26,11 +28,13 @@ public struct FilterSet: Codable, Sendable, Equatable {
         reviewRequested = try c.decodeIfPresent(Bool.self, forKey: .reviewRequested) ?? defaults.reviewRequested
         pullRequests = try c.decodeIfPresent(Bool.self, forKey: .pullRequests) ?? defaults.pullRequests
         issues = try c.decodeIfPresent(Bool.self, forKey: .issues) ?? defaults.issues
+        labels = try c.decodeIfPresent(Set<String>.self, forKey: .labels) ?? defaults.labels
     }
 
     /// The one filter predicate: groups are ANDed, flags inside a group ORed. Callers derive the facts from their own data.
     public func matches(
-        attention: Attention, kind: ItemKind, isUnassigned: Bool, isAssignedToViewer: Bool, isReviewRequestedFromViewer: Bool
+        attention: Attention, kind: ItemKind, isUnassigned: Bool, isAssignedToViewer: Bool, isReviewRequestedFromViewer: Bool,
+        labelNames: [String]
     ) -> Bool {
         let attentionMatch = (!new && !updated)
             || (new && attention == .new)
@@ -46,7 +50,24 @@ public struct FilterSet: Codable, Sendable, Equatable {
             || (pullRequests && kind == .pullRequest)
             || (issues && kind == .issue)
 
-        return attentionMatch && assignmentMatch && kindMatch
+        let labelMatch = labels.isEmpty || labelNames.contains { labels.contains($0.lowercased()) }
+
+        return attentionMatch && assignmentMatch && kindMatch && labelMatch
+    }
+}
+
+/// One entry of the label filter menu.
+public struct LabelChoice: Sendable, Equatable, Identifiable {
+    /// The lowercased name; labels match by it across repos.
+    public let key: String
+    public let name: String
+    public let colorHex: String?
+    public var id: String { key }
+
+    public init(key: String, name: String, colorHex: String?) {
+        self.key = key
+        self.name = name
+        self.colorHex = colorHex
     }
 }
 
@@ -87,6 +108,27 @@ public enum ItemFilter {
             }
     }
 
+    /// The labels the menu offers: those on the records the other filters leave, ignoring the label
+    /// selection itself, plus selected labels no record has any more, so they can be cleared.
+    public static func labelChoices(_ records: [ItemRecord], filter: FilterSet, viewers: ViewerLogins, scope: BotScope) -> [LabelChoice] {
+        var withoutLabels = filter
+        withoutLabels.labels = []
+        var byKey: [String: LabelChoice] = [:]
+        for record in visible(records, filter: withoutLabels, viewers: viewers, scope: scope) {
+            for label in record.item.labels {
+                let key = label.name.lowercased()
+                if byKey[key] == nil { byKey[key] = LabelChoice(key: key, name: label.name, colorHex: label.colorHex) }
+            }
+        }
+        for key in filter.labels where byKey[key] == nil {
+            byKey[key] = LabelChoice(key: key, name: key, colorHex: nil)
+        }
+        return byKey.values.sorted {
+            let order = $0.name.caseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
+        }
+    }
+
     /// `.badge` shows bots in the main list; `.grouped` and `.hidden` keep them out of it.
     public static func scope(for mode: BotDisplayMode) -> BotScope {
         switch mode {
@@ -121,7 +163,8 @@ public enum ItemFilter {
         return filter.matches(
             attention: record.attention, kind: item.kind, isUnassigned: item.assignees.isEmpty,
             isAssignedToViewer: item.assignees.contains(where: isViewer),
-            isReviewRequestedFromViewer: item.requestedReviewers.contains(where: isViewer))
+            isReviewRequestedFromViewer: item.requestedReviewers.contains(where: isViewer),
+            labelNames: item.labels.map(\.name))
     }
 
     private static func inScope(_ record: ItemRecord, _ scope: BotScope) -> Bool {

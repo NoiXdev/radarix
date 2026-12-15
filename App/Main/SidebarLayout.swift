@@ -227,7 +227,7 @@ struct NoMatchingItems: View {
         showsBotBadges: true,
         actions: ItemActions()
     ) {
-        FilterBar(filter: .constant(FilterSet()), showsBots: .constant(false), offersBotsChip: false)
+        FilterBar(filter: .constant(FilterSet()), labelChoices: [], showsBots: .constant(false), offersBotsChip: false)
     }
     .frame(width: 1000, height: 560)
 }
@@ -247,7 +247,7 @@ struct NoMatchingItems: View {
         showsBotBadges: true,
         actions: ItemActions()
     ) {
-        FilterBar(filter: .constant(FilterSet()), showsBots: .constant(false), offersBotsChip: false)
+        FilterBar(filter: .constant(FilterSet()), labelChoices: [], showsBots: .constant(false), offersBotsChip: false)
     }
     .frame(width: 1000, height: 560)
 }

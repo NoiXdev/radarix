@@ -49,6 +49,9 @@ struct ItemRow: View {
                     if showsBotBadge, let bot = item.author.botDisplayName {
                         BotBadge(name: bot)
                     }
+                    if !item.labels.isEmpty {
+                        LabelChips(labels: item.labels, limit: 3)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

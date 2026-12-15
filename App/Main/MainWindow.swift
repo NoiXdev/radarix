@@ -165,6 +165,9 @@ struct MainWindow: View {
             MainBanners(openSettings: { openSettings() })
             FilterBar(
                 filter: filter,
+                labelChoices: ItemFilter.labelChoices(
+                    controller.records(in: nil), filter: filter.wrappedValue,
+                    viewers: controller.viewers, scope: scope),
                 showsBots: showsBots,
                 offersBotsChip: controller.settings.botDisplay == .grouped
             )

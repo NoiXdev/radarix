@@ -21,7 +21,7 @@ struct ItemDetail: View {
                     row("Status") { Text(StatusText.label(for: item)) }
                     row("Author") { Text(verbatim: item.author.botDisplayName ?? item.author.login) }
                     if !item.labels.isEmpty {
-                        row("Labels") { LabelList(item: item) }
+                        row("Labels") { LabelChips(labels: item.labels, limit: nil) }
                     }
                     row("Assignees") { people(item.assignees) }
                     if item.kind == .pullRequest {
@@ -78,45 +78,6 @@ struct ItemDetail: View {
         } else {
             Text(verbatim: logins.joined(separator: ", "))
         }
-    }
-}
-
-/// GitHub labels as tinted capsules.
-private struct LabelList: View {
-    /// The item, not its labels: `Label` alone would name SwiftUI's view.
-    let item: Item
-
-    var body: some View {
-        // Wraps by falling back to a vertical stack when a single line does not fit.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) { chips }
-            VStack(alignment: .leading, spacing: 4) { chips }
-        }
-    }
-
-    private var chips: some View {
-        ForEach(item.labels, id: \.name) { label in
-            let color = label.colorHex.flatMap { Color(hex: $0) } ?? .secondary
-            Text(verbatim: label.name)
-                .font(.caption)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(color.opacity(0.25), in: Capsule())
-                .overlay(Capsule().strokeBorder(color.opacity(0.6)))
-        }
-    }
-}
-
-private extension Color {
-    /// A six-digit hex value as GitHub sends it, without `#`.
-    init?(hex: String) {
-        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
-        self.init(
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255
-        )
     }
 }
 

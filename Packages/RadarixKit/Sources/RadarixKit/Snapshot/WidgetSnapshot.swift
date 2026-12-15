@@ -217,6 +217,8 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public func summary(for scope: WidgetScope, filter: FilterSet) -> Summary {
         var filter = filter
         if !filter.new, !filter.updated { filter.new = true; filter.updated = true }
+        // Snapshot items carry no labels, so a label selection cannot apply here.
+        filter.labels = []
         let chosen = switch scope {
         case .all: repos
         case .owner(let login): repos.filter { $0.owner.caseInsensitiveCompare(login) == .orderedSame }
@@ -228,7 +230,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
                 filter.matches(
                     attention: item.attention, kind: item.kind, isUnassigned: item.isUnassigned,
                     isAssignedToViewer: item.isAssignedToViewer,
-                    isReviewRequestedFromViewer: item.isReviewRequestedFromViewer)
+                    isReviewRequestedFromViewer: item.isReviewRequestedFromViewer, labelNames: [])
             }
             return RepoEntry(
                 id: repo.id, owner: repo.owner, name: repo.name,

@@ -114,7 +114,7 @@ struct RepoSectionList: View {
         showsBotBadges: true,
         actions: ItemActions()
     ) {
-        FilterBar(filter: .constant(FilterSet()), showsBots: .constant(false), offersBotsChip: true)
+        FilterBar(filter: .constant(FilterSet()), labelChoices: [], showsBots: .constant(false), offersBotsChip: true)
     }
     .frame(width: 900, height: 560)
 }
