@@ -199,6 +199,54 @@ struct MultiAccountTests {
         #expect(await h.me.calls.allSatisfy { if case .timelinePage = $0 { false } else { true } })
     }
 
+    @Test func writeUsesOwningAccount() async throws {
+        let h = await Harness.make()
+        defer { h.cleanUp() }
+        let t3 = t2.addingTimeInterval(3_600)
+        let pull = ItemRecord(
+            item: .fixture(repo: workOnly.id.rawValue, number: 3, kind: .pullRequest, commentCount: 1, createdAt: t0, updatedAt: t1),
+            attention: .updated, seenAt: t0, commentsAtSeen: 0)
+        try h.seed(
+            account(first, available: [], states: [:]),
+            account(second, available: [workOnly], states: [workOnly: [pull]]))
+        await h.work.scriptWrite(
+            3,
+            .success(.fixture(repo: workOnly.id.rawValue, number: 3, kind: .pullRequest, commentCount: 2, createdAt: t0, updatedAt: t2)),
+            .success(.fixture(
+                repo: workOnly.id.rawValue, number: 3, kind: .pullRequest, status: .closed, commentCount: 2, createdAt: t0,
+                updatedAt: t3)))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+        let itemKey = key(3, workOnly)
+
+        try await controller.postComment("hi", on: itemKey)
+
+        #expect(await h.work.calls.contains(.comment("hi", number: 3, repo: workOnly.id)))
+        let commented = try #require(controller.records(in: workOnly.id).first)
+        #expect(commented.attention == .seen)
+        #expect(commented.seenAt == t2)
+        #expect(commented.newComments == 0)
+
+        try await controller.setState(.close(nil), of: itemKey)
+
+        #expect(await h.work.calls.contains(.setState(.close(nil), number: 3, kind: .pullRequest, repo: workOnly.id)))
+        let closed = try #require(controller.records(in: workOnly.id).first)
+        #expect(closed.item.status == .closed)
+        #expect(closed.attention == .seen)
+        #expect(closed.seenAt == t3)
+        let stored = try #require(try h.store.loadAccount(second)?.repos[workOnly.id]?.records[3])
+        #expect(stored.item.status == .closed)
+        #expect(stored.seenAt == t3)
+        #expect(try h.store.loadAccount(first)?.repos[workOnly.id] == nil)
+        #expect(await h.me.calls.allSatisfy {
+            switch $0 {
+            case .comment, .setState: false
+            default: true
+            }
+        })
+        #expect(controller.writingKeys.isEmpty)
+    }
+
     @Test func controllerActivityWithoutOwnerThrowsNoOwner() async throws {
         let h = await Harness.make()
         defer { h.cleanUp() }
