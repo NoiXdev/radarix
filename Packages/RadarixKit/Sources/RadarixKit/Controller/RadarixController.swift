@@ -646,7 +646,8 @@ public final class RadarixController {
     public private(set) var writingKeys: Set<ItemKey> = []
 
     /// Comments on the item with the owning account, then marks it seen as of GitHub's answer; when
-    /// the item cannot be read back, the comment still counts as posted and nothing is marked. Throws `ItemWriteError.noOwner` when no session owns the repo or holds the item. Returns at
+    /// the item cannot be read back, the comment still counts as posted and nothing is marked.
+    /// Throws `ItemWriteError.noOwner` when no session owns the repo or holds the item. Returns at
     /// once, without a request, while the item is in `writingKeys`.
     public func postComment(_ body: String, on key: ItemKey) async throws {
         try await write(key) { session, repo, _ in
@@ -655,9 +656,10 @@ public final class RadarixController {
     }
 
     /// Closes or reopens the item with the owning account, then stores its status and marks it seen
-    /// as of GitHub's answer; when the item cannot be read back, the change still counts as done and
-    /// the record stays until the next sync. Throws `ItemWriteError.noOwner` when no session owns the repo or holds
-    /// the item. Returns at once, without a request, while the item is in `writingKeys`.
+    /// as of GitHub's answer; when the item cannot be read back, the change still counts as done
+    /// and the record stays until the next sync. Throws `ItemWriteError.noOwner` when no session
+    /// owns the repo or holds the item. Returns at once, without a request, while the item is in
+    /// `writingKeys`.
     public func setState(_ change: StateChange, of key: ItemKey) async throws {
         try await write(key) { session, repo, kind in
             try await session.setState(change, number: key.number, kind: kind, in: repo)
@@ -697,8 +699,9 @@ public final class RadarixController {
         return try await session.renderedBody(number: key.number, in: repo)
     }
 
-    /// One page of the item's activity (nil: the newest), fetched with the owning account's credential.
-    /// Throws `DescriptionError.noOwner` when no session owns the repo or it has no state.
+    /// One page of the item's activity (nil: the newest), fetched with the owning account's
+    /// credential. Throws `DescriptionError.noOwner` when no session owns the repo or it has no
+    /// state.
     public func activity(of key: ItemKey, page: Int?) async throws -> ActivityPage {
         guard let session = owner(of: key.repo), let repo = repos[key.repo]?.repo else {
             throw DescriptionError.noOwner
