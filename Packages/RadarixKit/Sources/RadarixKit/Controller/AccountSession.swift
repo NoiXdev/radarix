@@ -393,6 +393,11 @@ public final class AccountSession {
         try await api.renderedBody(number: number, in: repo)
     }
 
+    /// One page of the item's timeline as activity. Does not touch the sync state.
+    public func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage {
+        try await api.timelinePage(number: number, in: repo, page: page)
+    }
+
     /// Counts, metadata and period activity for the repo. Does not touch the sync state.
     public func insights(for repo: RepoRef, since: Date) async throws -> RepoInsights {
         try await api.insights(for: repo, since: since)
@@ -511,6 +516,9 @@ private struct RejectingAPI: GitHubAPI {
         throw GitHubError.unauthorized
     }
     func renderedBody(number: Int, in repo: RepoRef) async throws -> String? { throw GitHubError.unauthorized }
+    func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage {
+        throw GitHubError.unauthorized
+    }
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String] {
         throw GitHubError.unauthorized
     }

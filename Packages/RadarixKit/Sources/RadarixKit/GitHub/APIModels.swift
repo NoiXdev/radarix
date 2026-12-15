@@ -78,6 +78,63 @@ struct TimelineEntryDTO: Decodable {
     let committer: GitIdentity?
 }
 
+/// One timeline entry with the fields the activity shows, as in GitHub's "Timeline events" docs.
+/// Like `TimelineEntryDTO`, everything is optional and timestamps and URLs stay strings, so an
+/// unknown or odd entry never fails the page. `bodyHtml` needs `application/vnd.github.html+json`.
+struct TimelineItemDTO: Decodable {
+    struct User: Decodable {
+        let login: String?
+        let avatarUrl: String?
+    }
+    struct GitIdentity: Decodable { let date: String? }
+    struct LabelRef: Decodable {
+        let name: String?
+        let color: String?
+    }
+    struct Team: Decodable { let name: String? }
+    struct Rename: Decodable {
+        let from: String?
+        let to: String?
+    }
+    /// A pull request review comment of a `line-commented` entry.
+    struct LineComment: Decodable {
+        let nodeId: String?
+        let user: User?
+        let createdAt: String?
+    }
+    struct Source: Decodable {
+        struct Issue: Decodable {
+            let nodeId: String?
+            let number: Int?
+            let title: String?
+            let htmlUrl: String?
+        }
+        let issue: Issue?
+    }
+
+    let event: String?
+    let id: Int64?
+    let nodeId: String?
+    let actor: User?
+    let user: User?
+    let createdAt: String?
+    let submittedAt: String?
+    let body: String?
+    let bodyHtml: String?
+    let state: String?
+    let stateReason: String?
+    let label: LabelRef?
+    let assignee: User?
+    let requestedReviewer: User?
+    let requestedTeam: Team?
+    let rename: Rename?
+    let source: Source?
+    let commitId: String?
+    let sha: String?
+    let committer: GitIdentity?
+    let comments: [LineComment]?
+}
+
 extension IssueDTO {
     private static let excerptLength = 280
     /// GitHub's stand-in for deleted accounts.

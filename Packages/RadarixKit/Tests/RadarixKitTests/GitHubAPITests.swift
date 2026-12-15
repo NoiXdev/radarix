@@ -211,6 +211,55 @@ private func makeClient(_ stub: StubTransport) -> GitHubClient {
         _ = try await client.viewer()
         #expect(await client.rateLimit()?.remaining == 4990)
     }
+
+    @Test func timelinePageAsksForHTMLAndNewestPage() async throws {
+        let stub = StubTransport()
+        let first = "\(base)/repos/octo/hello-world/issues/7/timeline?per_page=100"
+        let last = "\(base)/repos/octo/hello-world/issues/7/timeline?page=3&per_page=100"
+        await stub.enqueue(first, status: 200, headers: [
+            "Link": #"<\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=2>; rel="next", <\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=3>; rel="last""#,
+        ], body: #"[{"event":"commented","id":1,"body":"old","created_at":"2026-11-24T08:00:00Z"}]"#)
+        await stub.enqueue(last, status: 200, headers: [
+            "Link": #"<\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=2>; rel="prev", <\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=1>; rel="first""#,
+        ], body: #"[{"event":"commented","id":2,"body":"new","body_html":"<p>new</p>","created_at":"2026-11-25T08:00:00Z"}]"#)
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
+
+        #expect(page.olderPage == 2)
+        #expect(page.entries.map(\.kind) == [.comment(html: "<p>new</p>", text: "new")])
+        let sent = await stub.sent
+        #expect(sent.map { $0.url?.absoluteString } == [first, last])
+        for request in sent {
+            #expect(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.html+json")
+            #expect(request.value(forHTTPHeaderField: "If-None-Match") == nil)
+            let query = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(query.contains(URLQueryItem(name: "per_page", value: "100")))
+        }
+    }
+
+    @Test func timelinePageOnASinglePageHasNoOlderPage() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(base)/repos/octo/hello-world/issues/7/timeline?per_page=100", status: 200,
+                           body: #"[{"event":"reopened","id":1,"created_at":"2026-11-24T08:00:00Z"}]"#)
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: nil)
+
+        #expect(page.olderPage == nil)
+        #expect(page.entries.map(\.kind) == [.reopened])
+        #expect(await stub.sent.count == 1)
+    }
+
+    @Test func timelinePageAsksForTheGivenPage() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(base)/repos/octo/hello-world/issues/7/timeline?page=2&per_page=100", status: 200, headers: [
+            "Link": #"<\#(base)/repositories/1296269/issues/7/timeline?per_page=100&page=1>; rel="prev""#,
+        ], body: "[]")
+
+        let page = try await makeClient(stub).timelinePage(number: 7, in: repo, page: 2)
+
+        #expect(page == ActivityPage(entries: [], olderPage: 1))
+        #expect(await stub.sent.count == 1)
+    }
 }
 
 @Suite struct RenderedBodyTests {

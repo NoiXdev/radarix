@@ -6,7 +6,7 @@ import Foundation
 /// Results are queued per owner login, repo id or item number and served
 /// first-in-first-out; `viewer()` and `owners()` answer a fixed, settable result.
 /// Unscripted fetches answer `.notModified`, unscripted activity probes answer
-/// `false`. Every network call is recorded in `calls`
+/// `false`, unscripted timeline pages answer an empty page. Every network call is recorded in `calls`
 /// (`rateLimit()` is local state, not a call, and is not recorded); repos whose
 /// conditional state was forgotten are recorded in `forgotten`.
 actor StubGitHubAPI: GitHubAPI {
@@ -20,6 +20,12 @@ actor StubGitHubAPI: GitHubAPI {
         case renderedBody(number: Int, repo: RepoID)
         case insights(repo: RepoID, since: Date)
         case setAssigned(Bool, login: String, number: Int, repo: RepoID)
+        case timelinePage(number: Int, repo: RepoID, page: Int?)
+    }
+
+    private struct PageKey: Hashable {
+        let number: Int
+        let page: Int?
     }
 
     typealias Scripted<T: Sendable> = Result<Fetch<T>, GitHubError>
@@ -34,6 +40,7 @@ actor StubGitHubAPI: GitHubAPI {
     private var insightsResults: [RepoID: [Result<RepoInsights, GitHubError>]] = [:]
     private var assignResults: [Int: [Result<[String], any Error>]] = [:]
     private var timelines: [Int: [String]] = [:]
+    private var timelinePages: [PageKey: [Result<ActivityPage, GitHubError>]] = [:]
     private var currentRateLimit: RateLimit?
     private var cancellingProbes: Set<Int> = []
     private var viewerResult: Result<Viewer, GitHubError> = .success(Viewer(id: AccountID(rawValue: 42), login: "me"))
@@ -86,6 +93,11 @@ actor StubGitHubAPI: GitHubAPI {
 
     func scriptAssigned(_ number: Int, _ results: Result<[String], any Error>...) {
         assignResults[number, default: []] += results
+    }
+
+    /// Answers of `timelinePage` for this item number and page (nil: the newest page).
+    func scriptTimelinePage(_ number: Int, page: Int?, _ results: Result<ActivityPage, GitHubError>...) {
+        timelinePages[PageKey(number: number, page: page), default: []] += results
     }
 
     /// The probe for this item number answers from these timeline actors: true when any of them
@@ -242,6 +254,12 @@ actor StubGitHubAPI: GitHubAPI {
             }
         }
         return try (Self.pop(&assignResults, number) ?? .success(assigned ? [login] : [])).get()
+    }
+
+    func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage {
+        calls.append(.timelinePage(number: number, repo: repo.id, page: page))
+        let next = Self.pop(&timelinePages, PageKey(number: number, page: page))
+        return try (next ?? .success(ActivityPage(entries: [], olderPage: nil))).get()
     }
 
     func rateLimit() async -> RateLimit? {

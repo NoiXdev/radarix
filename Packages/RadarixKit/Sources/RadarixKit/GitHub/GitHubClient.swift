@@ -123,6 +123,16 @@ public actor GitHubClient {
         return try decode([T].self, from: lastData)
     }
 
+    /// One page of a paged resource and the URLs of its `Link` header by `rel`. Never conditional.
+    public func getPage<T: Decodable>(
+        _ path: String, query: [URLQueryItem], accept: String = "application/vnd.github+json"
+    ) async throws -> (elements: [T], links: [String: URL]) {
+        let url = try makeURL(path, query: pagedQuery(query))
+        let (data, response) = try await perform(url, conditional: false, accept: accept)
+        guard let data else { throw GitHubError.http(response.statusCode) }
+        return (try decode([T].self, from: data), links(in: response))
+    }
+
     private func collectPages<T: Decodable>(from first: URL, conditional: Bool) async throws -> [T] {
         try await collectPagesOrNil(from: first, conditional: conditional) ?? []
     }
@@ -292,14 +302,21 @@ public actor GitHubClient {
     private func nextLink(in response: HTTPURLResponse) -> URL? { link(rel: "next", in: response) }
 
     /// Extracts the URL with the given `rel` from the `Link` header.
-    private func link(rel: String, in response: HTTPURLResponse) -> URL? {
-        guard let header = response.value(forHTTPHeaderField: "Link") else { return nil }
+    private func link(rel: String, in response: HTTPURLResponse) -> URL? { links(in: response)[rel] }
+
+    /// Every URL of the `Link` header by its `rel`; the first wins when a `rel` repeats.
+    private func links(in response: HTTPURLResponse) -> [String: URL] {
+        guard let header = response.value(forHTTPHeaderField: "Link") else { return [:] }
+        var result: [String: URL] = [:]
         for part in header.split(separator: ",") {
             let pieces = part.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard pieces.count >= 2, pieces.dropFirst().contains("rel=\"\(rel)\""),
-                  let first = pieces.first, first.hasPrefix("<"), first.hasSuffix(">") else { continue }
-            return URL(string: String(first.dropFirst().dropLast()))
+            guard pieces.count >= 2, let first = pieces.first, first.hasPrefix("<"), first.hasSuffix(">"),
+                  let url = URL(string: String(first.dropFirst().dropLast())) else { continue }
+            for piece in pieces.dropFirst() where piece.hasPrefix("rel=\"") && piece.hasSuffix("\"") {
+                let rel = String(piece.dropFirst(5).dropLast())
+                if result[rel] == nil { result[rel] = url }
+            }
         }
-        return nil
+        return result
     }
 }

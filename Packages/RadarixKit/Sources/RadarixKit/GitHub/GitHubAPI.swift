@@ -42,6 +42,8 @@ public protocol GitHubAPI: Sendable {
     func hasOtherActivity(on item: Item, in repo: RepoRef, since: Date, viewers: ViewerLogins) async throws -> Bool
     /// The item's description rendered to HTML by GitHub; nil when it has none. Never conditional.
     func renderedBody(number: Int, in repo: RepoRef) async throws -> String?
+    /// One page of the item's timeline as activity. `page == nil` is the newest page. Never conditional.
+    func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage
     /// Assigns (`true`) or unassigns (`false`) `login` on the item and returns the resulting assignee
     /// logins. Throws `AssignError.notPermitted` when GitHub refuses or does not reflect the request.
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String]
@@ -152,6 +154,29 @@ extension GitHubClient: GitHubAPI {
             accept: "application/vnd.github.html+json")
         guard let html = rendered.bodyHtml, !html.isEmpty else { return nil }
         return html
+    }
+
+    /// Pages of up to 100 raw entries with bodies as HTML. Without `page`, page 1 is fetched and,
+    /// when it names a `rel="last"`, that page instead. `olderPage` is the page's `rel="prev"`.
+    public func timelinePage(number: Int, in repo: RepoRef, page: Int?) async throws -> ActivityPage {
+        let path = "/repos/\(repo.owner)/\(repo.name)/issues/\(number)/timeline"
+        let html = "application/vnd.github.html+json"
+        func fetch(_ page: Int?) async throws -> (elements: [TimelineItemDTO], links: [String: URL]) {
+            try await getPage(path, query: page.map { [URLQueryItem(name: "page", value: String($0))] } ?? [], accept: html)
+        }
+        var fetched = try await fetch(page)
+        if page == nil, let last = fetched.links["last"].map(Self.pageNumber), last > 1 {
+            fetched = try await fetch(last)
+        }
+        return ActivityPage(
+            entries: ActivityTimeline.entries(from: fetched.elements, repo: repo),
+            olderPage: fetched.links["prev"].map(Self.pageNumber))
+    }
+
+    /// The `page` query value of a `Link` URL; GitHub may leave it out of the link to page 1.
+    private static func pageNumber(in url: URL) -> Int {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "page" }?.value.flatMap(Int.init) ?? 1
     }
 
     public func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String] {

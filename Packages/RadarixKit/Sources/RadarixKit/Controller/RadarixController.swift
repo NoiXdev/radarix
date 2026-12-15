@@ -659,6 +659,15 @@ public final class RadarixController {
         return try await session.renderedBody(number: key.number, in: repo)
     }
 
+    /// One page of the item's activity (nil: the newest), fetched with the owning account's credential.
+    /// Throws `DescriptionError.noOwner` when no session owns the repo or it has no state.
+    public func activity(of key: ItemKey, page: Int?) async throws -> ActivityPage {
+        guard let session = owner(of: key.repo), let repo = repos[key.repo]?.repo else {
+            throw DescriptionError.noOwner
+        }
+        return try await session.timelinePage(number: key.number, in: repo, page: page)
+    }
+
     /// Counts and facts of a repo over the last `days` days, fetched with the owning account's credential.
     /// Throws `InsightsError.noOwner` when no session owns the repo or it is not watched.
     public func insights(for id: RepoID, days: Int) async throws -> RepoInsights {

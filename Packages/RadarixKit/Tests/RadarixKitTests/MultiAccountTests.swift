@@ -181,6 +181,36 @@ struct MultiAccountTests {
         }
     }
 
+    @Test func activityUsesOwningAccount() async throws {
+        let h = await Harness.make()
+        defer { h.cleanUp() }
+        try h.seed(
+            account(first, available: [], states: [:]),
+            account(second, available: [workOnly], states: [workOnly: [record(3, .new, repo: workOnly)]]))
+        let older = ActivityPage(entries: [ActivityEntry(id: "1", date: t0, actor: "zed", avatarURL: nil, kind: .reopened)], olderPage: 1)
+        await h.work.scriptTimelinePage(3, page: 2, .success(older))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        let page = try await controller.activity(of: key(3, workOnly), page: 2)
+
+        #expect(page == older)
+        #expect(await h.work.calls.contains(.timelinePage(number: 3, repo: workOnly.id, page: 2)))
+        #expect(await h.me.calls.allSatisfy { if case .timelinePage = $0 { false } else { true } })
+    }
+
+    @Test func controllerActivityWithoutOwnerThrowsNoOwner() async throws {
+        let h = await Harness.make()
+        defer { h.cleanUp() }
+        try h.seed(account(first, available: []))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        await #expect(throws: DescriptionError.noOwner) {
+            try await controller.activity(of: key(1, workOnly), page: nil)
+        }
+    }
+
     @Test func insightsUsesOwnerAndPeriod() async throws {
         let h = await Harness.make()
         defer { h.cleanUp() }
