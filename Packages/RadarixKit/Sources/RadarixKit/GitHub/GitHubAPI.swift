@@ -31,6 +31,22 @@ public enum AssignError: Error, Equatable, Sendable {
     case noOwner
 }
 
+/// Why an issue was closed, as GitHub's `state_reason`.
+public enum CloseReason: String, Sendable { case completed, notPlanned = "not_planned" }
+
+/// Closing (with a reason for issues; pull requests ignore it) or reopening an item.
+public enum StateChange: Sendable, Equatable { case close(CloseReason?), reopen }
+
+/// Why a comment, close or reopen did not happen.
+public enum ItemWriteError: Error, Equatable, Sendable {
+    /// GitHub answered 403 or 404: the sign-in may not comment on or change the item.
+    case notPermitted
+    /// GitHub answered 422, for example a reopen of a pull request whose branch is gone.
+    case refused
+    /// No signed-in account owns the item's repo.
+    case noOwner
+}
+
 /// Everything the sync engine needs from GitHub.
 public protocol GitHubAPI: Sendable {
     func viewer() async throws -> Viewer
@@ -47,6 +63,11 @@ public protocol GitHubAPI: Sendable {
     /// Assigns (`true`) or unassigns (`false`) `login` on the item and returns the resulting assignee
     /// logins. Throws `AssignError.notPermitted` when GitHub refuses or does not reflect the request.
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String]
+    /// Posts a comment, then returns the item as GET /issues/{n} reports it.
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item
+    /// Issues: PATCH /issues/{n} {state, state_reason}. Pull requests: PATCH /pulls/{n} {state}.
+    /// Then returns the item as GET /issues/{n} reports it.
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item
     /// Counts, metadata and period activity for one repository, in one GraphQL query plus paging.
     func insights(for repo: RepoRef, since: Date) async throws -> RepoInsights
     func rateLimit() async -> RateLimit?
@@ -212,6 +233,50 @@ extension GitHubClient: GitHubAPI {
         let contains = logins.contains { $0.caseInsensitiveCompare(login) == .orderedSame }
         guard contains == assigned else { throw AssignError.notPermitted }
         return logins
+    }
+
+    /// Throws `ItemWriteError.notPermitted` for a 403 or 404 on the post and `.refused` for a 422.
+    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+        struct Body: Encodable { let body: String }
+        try await write("POST", "/repos/\(repo.owner)/\(repo.name)/issues/\(number)/comments", Body(body: body))
+        return try await item(number: number, in: repo)
+    }
+
+    /// Throws `ItemWriteError.notPermitted` for a 403 or 404 on the patch and `.refused` for a 422.
+    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+        struct Body: Encodable {
+            let state: String
+            /// Left out when nil; only issues send one.
+            let stateReason: String?
+            enum CodingKeys: String, CodingKey { case state, stateReason = "state_reason" }
+        }
+        let body: Body
+        switch change {
+        case .close(let reason): body = Body(state: "closed", stateReason: kind == .issue ? reason?.rawValue : nil)
+        case .reopen: body = Body(state: "open", stateReason: nil)
+        }
+        let collection = kind == .issue ? "issues" : "pulls"
+        try await write("PATCH", "/repos/\(repo.owner)/\(repo.name)/\(collection)/\(number)", body)
+        return try await item(number: number, in: repo)
+    }
+
+    /// Sends a write whose answer is not needed. A 403 or 404 becomes `ItemWriteError.notPermitted`,
+    /// a 422 `.refused`; every other error passes through.
+    private func write(_ method: String, _ path: String, _ body: any Encodable) async throws {
+        struct Ignored: Decodable {}
+        do {
+            let _: Ignored = try await send(method, path, json: try JSONEncoder().encode(body))
+        } catch GitHubError.forbidden, GitHubError.notFound {
+            throw ItemWriteError.notPermitted
+        } catch GitHubError.http(422) {
+            throw ItemWriteError.refused
+        }
+    }
+
+    /// The item as `GET /issues/{n}` reports it; pull requests come without draft and reviewers.
+    private func item(number: Int, in repo: RepoRef) async throws -> Item {
+        let issue: IssueDTO = try await get("/repos/\(repo.owner)/\(repo.name)/issues/\(number)", query: [])
+        return issue.toItem(repo: repo.id)
     }
 
     public func rateLimit() async -> RateLimit? { latestRateLimit }

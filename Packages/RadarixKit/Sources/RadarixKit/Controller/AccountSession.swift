@@ -71,10 +71,12 @@ public final class AccountSession {
         case seen(ItemKey, version: Date)
         case unseen(ItemKey)
         case assignees(ItemKey, [String])
+        /// GitHub's answer to the user's own comment, close or reopen.
+        case ownWrite(ItemKey, Item)
 
         var repo: RepoID {
             switch self {
-            case .seen(let key, _), .unseen(let key), .assignees(let key, _): key.repo
+            case .seen(let key, _), .unseen(let key), .assignees(let key, _), .ownWrite(let key, _): key.repo
             }
         }
     }
@@ -408,6 +410,18 @@ public final class AccountSession {
         try await api.setAssigned(assigned, login: login, number: number, in: repo)
     }
 
+    /// Comments on the item on GitHub; returns the item as GitHub reports it afterwards.
+    /// Does not touch the sync state: pass the answer to `recordOwnWrite`.
+    public func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+        try await api.comment(body, number: number, in: repo)
+    }
+
+    /// Closes or reopens the item on GitHub; returns the item as GitHub reports it afterwards.
+    /// Does not touch the sync state: pass the answer to `recordOwnWrite`.
+    public func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+        try await api.setState(change, number: number, kind: kind, in: repo)
+    }
+
     public func setOwnerMode(_ mode: OwnerMode, for owner: String) {
         account.watch.owners[owner] = mode
         save()
@@ -446,6 +460,13 @@ public final class AccountSession {
     public func setAssignees(_ logins: [String], for key: ItemKey) {
         guard record(for: key) != nil else { return }
         perform([.assignees(key, logins)])
+    }
+
+    /// Stores GitHub's answer to the user's own write and marks the item seen as of that answer,
+    /// so the write never counts as an update or a new comment. Survives a running pass.
+    public func recordOwnWrite(_ item: Item) {
+        guard record(for: item.key) != nil else { return }
+        perform([.ownWrite(item.key, item)])
     }
 
     public func markRepoSeen(_ repo: RepoID) {
@@ -490,6 +511,20 @@ public final class AccountSession {
             account.repos[key.repo]?.records[key.number] = ItemStateEngine.markUnseen(record)
         case .assignees(let key, let logins):
             account.repos[key.repo]?.records[key.number]?.item.assignees = logins
+        case .ownWrite(let key, let answer):
+            // A record newer than the answer (a sync fetched later activity) keeps what the sync found.
+            guard var record = account.repos[key.repo]?.records[key.number],
+                  record.item.updatedAt <= answer.updatedAt else { return }
+            // `isDraft` and `requestedReviewers` stay: `/issues` does not know them.
+            record.item.status = answer.status
+            record.item.title = answer.title
+            record.item.labels = answer.labels
+            record.item.assignees = answer.assignees
+            record.item.commentCount = answer.commentCount
+            record.item.updatedAt = answer.updatedAt
+            record.item.bodyExcerpt = answer.bodyExcerpt
+            // Seen at the answer's time, with every comment so far (the own one included) counted.
+            account.repos[key.repo]?.records[key.number] = ItemStateEngine.markSeen(record, at: answer.updatedAt)
         }
     }
 
@@ -520,6 +555,10 @@ private struct RejectingAPI: GitHubAPI {
         throw GitHubError.unauthorized
     }
     func setAssigned(_ assigned: Bool, login: String, number: Int, in repo: RepoRef) async throws -> [String] {
+        throw GitHubError.unauthorized
+    }
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item { throw GitHubError.unauthorized }
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
         throw GitHubError.unauthorized
     }
     func insights(for repo: RepoRef, since: Date) async throws -> RepoInsights { throw GitHubError.unauthorized }

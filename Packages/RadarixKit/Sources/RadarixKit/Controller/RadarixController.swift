@@ -641,6 +641,43 @@ public final class RadarixController {
         writeSnapshot()
     }
 
+    /// Items with a comment, close or reopen in flight. A second write for one of them is dropped,
+    /// so one click cannot post twice and two writes cannot race their answers.
+    public private(set) var writingKeys: Set<ItemKey> = []
+
+    /// Comments on the item with the owning account, then marks it seen as of GitHub's answer.
+    /// Throws `ItemWriteError.noOwner` when no session owns the repo or holds the item. Returns at
+    /// once, without a request, while the item is in `writingKeys`.
+    public func postComment(_ body: String, on key: ItemKey) async throws {
+        try await write(key) { session, repo, _ in
+            try await session.comment(body, number: key.number, in: repo)
+        }
+    }
+
+    /// Closes or reopens the item with the owning account, then stores its status and marks it seen
+    /// as of GitHub's answer. Throws `ItemWriteError.noOwner` when no session owns the repo or holds
+    /// the item. Returns at once, without a request, while the item is in `writingKeys`.
+    public func setState(_ change: StateChange, of key: ItemKey) async throws {
+        try await write(key) { session, repo, kind in
+            try await session.setState(change, number: key.number, kind: kind, in: repo)
+        }
+    }
+
+    /// Runs one own write through the owner of `key`'s repo and records GitHub's answer.
+    private func write(
+        _ key: ItemKey, _ send: (AccountSession, RepoRef, ItemKind) async throws -> Item
+    ) async throws {
+        guard let session = owner(of: key.repo), let state = repos[key.repo],
+              let kind = state.records[key.number]?.item.kind else {
+            throw ItemWriteError.noOwner
+        }
+        guard writingKeys.insert(key).inserted else { return }
+        defer { writingKeys.remove(key) }
+        let item = try await send(session, state.repo, kind)
+        session.recordOwnWrite(item)
+        writeSnapshot()
+    }
+
     /// Whether the owning account's login is among the item's assignees; nil without an owner.
     public func isAssignedToOwner(_ key: ItemKey) -> Bool? {
         guard let session = owner(of: key.repo) else { return nil }

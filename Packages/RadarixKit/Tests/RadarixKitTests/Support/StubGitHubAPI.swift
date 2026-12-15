@@ -6,7 +6,8 @@ import Foundation
 /// Results are queued per owner login, repo id or item number and served
 /// first-in-first-out; `viewer()` and `owners()` answer a fixed, settable result.
 /// Unscripted fetches answer `.notModified`, unscripted activity probes answer
-/// `false`, unscripted timeline pages answer an empty page. Every network call is recorded in `calls`
+/// `false`, unscripted timeline pages answer an empty page, unscripted writes (comment, state) throw
+/// `GitHubError.notFound`. Every network call is recorded in `calls`
 /// (`rateLimit()` is local state, not a call, and is not recorded); repos whose
 /// conditional state was forgotten are recorded in `forgotten`.
 actor StubGitHubAPI: GitHubAPI {
@@ -21,6 +22,8 @@ actor StubGitHubAPI: GitHubAPI {
         case insights(repo: RepoID, since: Date)
         case setAssigned(Bool, login: String, number: Int, repo: RepoID)
         case timelinePage(number: Int, repo: RepoID, page: Int?)
+        case comment(String, number: Int, repo: RepoID)
+        case setState(StateChange, number: Int, kind: ItemKind, repo: RepoID)
     }
 
     private struct PageKey: Hashable {
@@ -54,6 +57,10 @@ actor StubGitHubAPI: GitHubAPI {
     private var heldAssign: Int?
     private var heldAssignContinuation: CheckedContinuation<Void, Never>?
     private var assignWaiters: [CheckedContinuation<Void, Never>] = []
+    private var writeResults: [Int: [Result<Item, any Error>]] = [:]
+    private var heldWrite: Int?
+    private var heldWriteContinuation: CheckedContinuation<Void, Never>?
+    private var writeWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// Repos listed with zero stats.
     func scriptRepositories(_ owner: String, _ results: Scripted<[RepoRef]>...) {
@@ -93,6 +100,11 @@ actor StubGitHubAPI: GitHubAPI {
 
     func scriptAssigned(_ number: Int, _ results: Result<[String], any Error>...) {
         assignResults[number, default: []] += results
+    }
+
+    /// Answers of `comment` and `setState` for this item number, shared and in call order.
+    func scriptWrite(_ number: Int, _ results: Result<Item, any Error>...) {
+        writeResults[number, default: []] += results
     }
 
     /// Answers of `timelinePage` for this item number and page (nil: the newest page).
@@ -168,6 +180,22 @@ actor StubGitHubAPI: GitHubAPI {
     func releaseAssign() {
         heldAssignContinuation?.resume()
         heldAssignContinuation = nil
+    }
+
+    /// The next `comment` or `setState` call for this item number suspends until `releaseWrite()`.
+    func holdWrite(_ number: Int) {
+        heldWrite = number
+    }
+
+    /// Returns once a held write is suspended.
+    func waitForHeldWrite() async {
+        guard heldWriteContinuation == nil else { return }
+        await withCheckedContinuation { writeWaiters.append($0) }
+    }
+
+    func releaseWrite() {
+        heldWriteContinuation?.resume()
+        heldWriteContinuation = nil
     }
 
     func setRateLimit(_ limit: RateLimit?) {
@@ -260,6 +288,28 @@ actor StubGitHubAPI: GitHubAPI {
         calls.append(.timelinePage(number: number, repo: repo.id, page: page))
         let next = Self.pop(&timelinePages, PageKey(number: number, page: page))
         return try (next ?? .success(ActivityPage(entries: [], olderPage: nil))).get()
+    }
+
+    func comment(_ body: String, number: Int, in repo: RepoRef) async throws -> Item {
+        calls.append(.comment(body, number: number, repo: repo.id))
+        return try await write(number)
+    }
+
+    func setState(_ change: StateChange, number: Int, kind: ItemKind, in repo: RepoRef) async throws -> Item {
+        calls.append(.setState(change, number: number, kind: kind, repo: repo.id))
+        return try await write(number)
+    }
+
+    private func write(_ number: Int) async throws -> Item {
+        if heldWrite == number {
+            heldWrite = nil
+            await withCheckedContinuation { continuation in
+                heldWriteContinuation = continuation
+                writeWaiters.forEach { $0.resume() }
+                writeWaiters = []
+            }
+        }
+        return try (Self.pop(&writeResults, number) ?? .failure(GitHubError.notFound)).get()
     }
 
     func rateLimit() async -> RateLimit? {

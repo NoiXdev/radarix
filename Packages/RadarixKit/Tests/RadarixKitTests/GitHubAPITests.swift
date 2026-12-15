@@ -433,3 +433,106 @@ private func reopenedJSON(_ ids: ClosedRange<Int>) -> [String] {
         }
     }
 }
+
+@Suite struct ItemWriteTests {
+    private let repo = RepoRef.fixture(id: 9, owner: "o", name: "r")
+    private let issueURL = "https://api.github.com/repos/o/r/issues/7"
+
+    /// Issue 7 as `GET /issues/7` answers it.
+    private func issueJSON(state: String = "open", comments: Int = 4, pull: Bool = false) -> String {
+        #"{"number":7,"title":"Crash","state":"\#(state)","html_url":"https://github.com/o/r/issues/7","#
+            + #""user":{"login":"alice","type":"User"},"labels":[],"assignees":[],"comments":\#(comments),"#
+            + #""created_at":"2026-11-20T09:00:00Z","updated_at":"2026-11-23T10:30:00Z","body":"text""#
+            + (pull ? #","pull_request":{"merged_at":null}}"# : "}")
+    }
+
+    private func jsonBody(_ request: URLRequest) throws -> [String: String]? {
+        try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String]
+    }
+
+    @Test func commentPostsBodyThenReadsItem() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(issueURL)/comments", status: 201, body: #"{"id":1,"body":"hi"}"#)
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(comments: 4))
+
+        let item = try await GitHubClient(token: "tok", transport: stub).comment("hi", number: 7, in: repo)
+
+        #expect(item.commentCount == 4)
+        #expect(item.key == ItemKey(repo: repo.id, number: 7))
+        #expect(item.updatedAt == ISO8601DateFormatter().date(from: "2026-11-23T10:30:00Z"))
+        let sent = await stub.sent
+        #expect(sent.map(\.httpMethod) == ["POST", "GET"])
+        #expect(sent.first?.url?.path == "/repos/o/r/issues/7/comments")
+        #expect(try jsonBody(sent[0]) == ["body": "hi"])
+        #expect(sent.first?.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(sent.last?.url?.path == "/repos/o/r/issues/7")
+    }
+
+    @Test func closeIssueSendsStateReason() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
+
+        let item = try await GitHubClient(token: "tok", transport: stub)
+            .setState(.close(.notPlanned), number: 7, kind: .issue, in: repo)
+
+        #expect(item.status == .closed)
+        let sent = await stub.sent
+        #expect(sent.map(\.httpMethod) == ["PATCH", "GET"])
+        #expect(sent.first?.url?.path == "/repos/o/r/issues/7")
+        #expect(try jsonBody(sent[0]) == ["state": "closed", "state_reason": "not_planned"])
+    }
+
+    @Test func closeIssueWithoutReasonSendsStateOnly() async throws {
+        let stub = StubTransport()
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(state: "closed"))
+
+        _ = try await GitHubClient(token: "tok", transport: stub).setState(.close(nil), number: 7, kind: .issue, in: repo)
+
+        #expect(try jsonBody(try #require(await stub.sent.first)) == ["state": "closed"])
+    }
+
+    @Test func reopenPullUsesPullsEndpoint() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("https://api.github.com/repos/o/r/pulls/7", status: 200, body: #"{"number":7,"state":"open"}"#)
+        await stub.enqueue(issueURL, status: 200, body: issueJSON(pull: true))
+
+        let item = try await GitHubClient(token: "tok", transport: stub)
+            .setState(.reopen, number: 7, kind: .pullRequest, in: repo)
+
+        #expect(item.status == .open)
+        #expect(item.kind == .pullRequest)
+        let sent = await stub.sent
+        #expect(sent.map(\.httpMethod) == ["PATCH", "GET"])
+        #expect(sent.first?.url?.path == "/repos/o/r/pulls/7")
+        #expect(try jsonBody(sent[0]) == ["state": "open"])
+        #expect(sent.last?.url?.path == "/repos/o/r/issues/7")
+    }
+
+    @Test func writeErrorsMap() async throws {
+        for (status, expected) in [(403, ItemWriteError.notPermitted), (404, .notPermitted), (422, .refused)] {
+            let stub = StubTransport()
+            await stub.enqueue("\(issueURL)/comments", status: status, body: #"{"message":"nope"}"#)
+            await stub.enqueue("https://api.github.com/repos/o/r/pulls/7", status: status, body: #"{"message":"nope"}"#)
+            let client = GitHubClient(token: "tok", transport: stub)
+            await #expect(throws: expected) { try await client.comment("hi", number: 7, in: repo) }
+            await #expect(throws: expected) {
+                try await client.setState(.reopen, number: 7, kind: .pullRequest, in: repo)
+            }
+            // No follow-up read after a refused write.
+            #expect(await stub.sent.allSatisfy { $0.httpMethod != "GET" })
+        }
+    }
+
+    @Test func otherWriteErrorsPassThrough() async throws {
+        let stub = StubTransport()
+        await stub.enqueue("\(issueURL)/comments", status: 500)
+        await stub.enqueue("\(issueURL)/comments", status: 403, headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1795500000"])
+        let client = GitHubClient(token: "tok", transport: stub)
+        await #expect(throws: GitHubError.http(500)) { try await client.comment("hi", number: 7, in: repo) }
+        await #expect(throws: GitHubError.rateLimited(resetAt: Date(timeIntervalSince1970: 1_795_500_000))) {
+            try await client.comment("hi", number: 7, in: repo)
+        }
+    }
+}

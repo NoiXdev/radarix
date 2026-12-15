@@ -1343,3 +1343,161 @@ struct TokenRenewalControllerTests {
         #expect(await h.oauth.sent.count == 1)
     }
 }
+
+/// Item 1 of repo A, seen at `updatedAt` with all of its `commentCount` comments.
+private func seenRecord(
+    kind: ItemKind = .issue, isDraft: Bool = false, reviewers: [String] = [], commentCount: Int, updatedAt: Date
+) -> ItemRecord {
+    ItemRecord(
+        item: .fixture(number: 1, kind: kind, isDraft: isDraft, requestedReviewers: reviewers,
+                       commentCount: commentCount, createdAt: t0, updatedAt: updatedAt),
+        attention: .seen, seenAt: updatedAt, commentsAtSeen: commentCount)
+}
+
+@MainActor
+struct ItemWriteControllerTests {
+    @Test func ownCommentMarksItemSeenAtAnswer() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try await h.seed(account([repoA: [seenRecord(kind: .pullRequest, isDraft: true, reviewers: ["carol"], commentCount: 1, updatedAt: t0)]]))
+        // `/issues` knows neither drafts nor requested reviewers.
+        await h.api.scriptWrite(1, .success(.fixture(number: 1, kind: .pullRequest, title: "Renamed", commentCount: 3, createdAt: t0, updatedAt: t1)))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        try await controller.postComment("hi", on: key(1))
+
+        #expect(await h.api.calls.contains(.comment("hi", number: 1, repo: repoA.id)))
+        let record = try #require(controller.records(in: repoA.id).first { $0.item.key == key(1) })
+        #expect(record.attention == .seen)
+        #expect(record.seenAt == t1)
+        #expect(record.item.updatedAt == t1)
+        #expect(record.item.commentCount == 3)
+        #expect(record.newComments == 0)
+        #expect(record.item.title == "Renamed")
+        #expect(record.item.isDraft)
+        #expect(record.item.requestedReviewers == ["carol"])
+        #expect(controller.writingKeys.isEmpty)
+        let stored = try #require(try h.store.loadAccount(me)?.repos[repoA.id]?.records[1])
+        #expect(stored.seenAt == t1)
+        #expect(stored.newComments == 0)
+    }
+
+    @Test func ownCommentDuringSyncSurvivesThePass() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try await h.seed(account([repoA: [seenRecord(commentCount: 1, updatedAt: t0)]]))
+        await h.api.scriptRepositories("o", .success(.fresh([repoA])), .success(.fresh([repoA])))
+        // The pass fetched the item before the comment landed.
+        await h.api.scriptItems(
+            repoA,
+            .success(.fresh([.fixture(number: 1, commentCount: 1, createdAt: t0, updatedAt: t0)])),
+            .success(.fresh([.fixture(number: 1, commentCount: 3, createdAt: t0, updatedAt: t1)])))
+        await h.api.scriptWrite(1, .success(.fixture(number: 1, commentCount: 3, createdAt: t0, updatedAt: t1)))
+        await h.api.holdItems(repoA)
+        let controller = h.makeController()
+
+        let restoring = Task { await controller.restoreSessions() }
+        await h.api.waitForHeldItems()
+        #expect(controller.isSyncing)
+        try await controller.postComment("hi", on: key(1))
+        await h.api.releaseItems()
+        await restoring.value
+
+        #expect(!controller.isSyncing)
+        let afterPass = try #require(controller.records(in: repoA.id).first { $0.item.key == key(1) })
+        #expect(afterPass.item.updatedAt == t1)
+        #expect(afterPass.attention == .seen)
+        #expect(afterPass.seenAt == t1)
+        #expect(afterPass.newComments == 0)
+
+        // The next pass sees the item at T1, as the user left it.
+        await controller.refresh()
+        let next = try #require(controller.records(in: repoA.id).first { $0.item.key == key(1) })
+        #expect(next.attention == .seen)
+        #expect(next.newComments == 0)
+        #expect(try h.store.loadAccount(me)?.repos[repoA.id]?.records[1]?.attention == .seen)
+    }
+
+    @Test func ownWriteYieldsToNewerRecord() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var newer = seenRecord(commentCount: 4, updatedAt: t2)
+        newer.attention = .updated
+        try await h.seed(account([repoA: [newer]]))
+        await h.api.scriptWrite(1, .success(.fixture(number: 1, commentCount: 3, createdAt: t0, updatedAt: t1)))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        try await controller.postComment("hi", on: key(1))
+
+        #expect(controller.records(in: repoA.id).first { $0.item.key == key(1) } == newer)
+    }
+
+    @Test func closeUpdatesStatusLocally() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var open = seenRecord(commentCount: 1, updatedAt: t0)
+        open.attention = .updated
+        try await h.seed(account([repoA: [open]]))
+        await h.api.scriptWrite(1, .success(.fixture(number: 1, status: .closed, commentCount: 1, createdAt: t0, updatedAt: t1)))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        try await controller.setState(.close(.completed), of: key(1))
+
+        #expect(await h.api.calls.contains(.setState(.close(.completed), number: 1, kind: .issue, repo: repoA.id)))
+        let record = try #require(controller.records(in: repoA.id).first { $0.item.key == key(1) })
+        #expect(record.item.status == .closed)
+        #expect(record.attention == .seen)
+        #expect(record.seenAt == t1)
+        #expect(try h.store.loadAccount(me)?.repos[repoA.id]?.records[1]?.item.status == .closed)
+    }
+
+    @Test func writeWithoutOwnerThrows() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let controller = h.makeController()
+
+        await #expect(throws: ItemWriteError.noOwner) { try await controller.postComment("hi", on: key(1)) }
+        await #expect(throws: ItemWriteError.noOwner) { try await controller.setState(.reopen, of: key(1)) }
+        #expect(await h.api.calls.isEmpty)
+    }
+
+    @Test func secondWriteWhileOneRunsIsDropped() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try await h.seed(account([repoA: [seenRecord(commentCount: 1, updatedAt: t0)]]))
+        await h.api.scriptWrite(1, .success(.fixture(number: 1, commentCount: 2, createdAt: t0, updatedAt: t1)))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+        await h.api.resetCalls()
+        await h.api.holdWrite(1)
+
+        let first = Task { try await controller.postComment("hi", on: key(1)) }
+        await h.api.waitForHeldWrite()
+        #expect(controller.writingKeys == [key(1)])
+        try await controller.postComment("again", on: key(1))
+        try await controller.setState(.close(nil), of: key(1))
+        await h.api.releaseWrite()
+        try await first.value
+
+        #expect(await h.api.calls == [.comment("hi", number: 1, repo: repoA.id)])
+        #expect(controller.writingKeys.isEmpty)
+    }
+
+    @Test func failedWriteLeavesRecordAndClearsWritingKey() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let before = seenRecord(commentCount: 1, updatedAt: t0)
+        try await h.seed(account([repoA: [before]]))
+        await h.api.scriptWrite(1, .failure(ItemWriteError.refused))
+        let controller = h.makeController()
+        await controller.restoreSessions()
+
+        await #expect(throws: ItemWriteError.refused) { try await controller.setState(.reopen, of: key(1)) }
+
+        #expect(controller.records(in: repoA.id).first { $0.item.key == key(1) } == before)
+        #expect(controller.writingKeys.isEmpty)
+    }
+}
