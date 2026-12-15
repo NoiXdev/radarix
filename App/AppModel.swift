@@ -297,7 +297,21 @@ final class AppModel {
         case let error as InsightsError:
             switch error {
             case .noOwner:
-                String(localized: "Not signed in to an account that watches this repository.")
+                noOwnerMessage
+            }
+        case let error as DescriptionError:
+            switch error {
+            case .noOwner:
+                noOwnerMessage
+            }
+        case let error as ItemWriteError:
+            switch error {
+            case .notPermitted:
+                String(localized: "Your sign-in may not comment on or change this item.")
+            case .refused:
+                String(localized: "GitHub refused this change.")
+            case .noOwner:
+                noOwnerMessage
             }
         case let error as DeviceFlowError:
             switch error {
@@ -343,6 +357,10 @@ final class AppModel {
 
     private static var networkMessage: String {
         String(localized: "GitHub could not be reached. Check your connection.")
+    }
+
+    private static var noOwnerMessage: String {
+        String(localized: "Not signed in to an account that watches this repository.")
     }
 
     private static var decodingMessage: String {

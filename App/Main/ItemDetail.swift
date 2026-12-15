@@ -1,7 +1,8 @@
 import RadarixKit
 import SwiftUI
 
-/// Everything Radarix knows about one item, with ways to read its description and open it on GitHub.
+/// Everything Radarix knows about one item, with ways to read its description and open it on GitHub:
+/// the fields on top, the activity below them and a reply box at the bottom.
 struct ItemDetail: View {
     let entry: ItemEntry
     let onOpen: () -> Void
@@ -13,42 +14,54 @@ struct ItemDetail: View {
 
     private var item: Item { entry.record.item }
 
+    /// Bumped after a reply or a close or reopen: the activity loads again.
+    @State private var writes = 0
+    /// The natural height of the fields and buttons; their scroll view grows to it, up to its cap.
+    @State private var topHeight: CGFloat = 0
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
-                    row("Status") { Text(StatusText.label(for: item)) }
-                    row("Author") { Text(verbatim: item.author.botDisplayName ?? item.author.login) }
-                    if !item.labels.isEmpty {
-                        row("Labels") { LabelChips(labels: item.labels, limit: nil) }
-                    }
-                    row("Assignees") { people(item.assignees) }
-                    if item.kind == .pullRequest {
-                        row("Requested reviewers") { people(item.requestedReviewers) }
-                    }
-                    row("Updated") { RelativeTime(date: item.updatedAt) }
-                }
-                Divider()
-                HStack {
-                    Button(showsInline ? "Open in window" : "Show description", action: onShowDescription)
-                    Button("Open on GitHub", action: onOpen)
-                }
-                // A failure belongs to its item: another selection starts clean.
-                AssignButton(key: item.key).id(item.key)
-                if showsInline {
-                    Divider()
-                    // A fixed height: the inspector already scrolls, and a web view in a scroll
-                    // view has no height of its own. The web view scrolls long text itself.
-                    // `.id` gives each selection a fresh view, so no older description shows.
-                    DescriptionContent(key: item.key)
-                        .id(item.key)
-                        .frame(height: 360)
-                }
+        VStack(spacing: 0) {
+            ScrollView {
+                top.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topHeight = $0 }
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: min(topHeight, 260))
+            Divider()
+            // `.id` gives each selection fresh views: no older activity, text or failure shows.
+            ActivityView(key: item.key, reloads: writes)
+                .id(item.key)
+                .frame(minHeight: 160, maxHeight: .infinity)
+            Divider()
+            ReplyBox(key: item.key, onWrote: { writes += 1 })
+                .id(item.key)
+                .padding(12)
         }
+    }
+
+    private var top: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+                row("Status") { Text(StatusText.label(for: item)) }
+                row("Author") { Text(verbatim: item.author.botDisplayName ?? item.author.login) }
+                if !item.labels.isEmpty {
+                    row("Labels") { LabelChips(labels: item.labels, limit: nil) }
+                }
+                row("Assignees") { people(item.assignees) }
+                if item.kind == .pullRequest {
+                    row("Requested reviewers") { people(item.requestedReviewers) }
+                }
+                row("Updated") { RelativeTime(date: item.updatedAt) }
+            }
+            Divider()
+            HStack {
+                Button(showsInline ? "Open in window" : "Show description", action: onShowDescription)
+                Button("Open on GitHub", action: onOpen)
+            }
+            // A failure belongs to its item: another selection starts clean.
+            AssignButton(key: item.key).id(item.key)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var header: some View {
@@ -90,5 +103,5 @@ struct NoItemSelected: View {
 
 #Preview("Detail") {
     ItemDetail(entry: PreviewSamples.entries[1], onOpen: {}, onShowDescription: {})
-        .frame(width: 380, height: 460)
+        .frame(width: 380, height: 640)
 }

@@ -12,6 +12,9 @@ struct DescriptionWebView: NSViewRepresentable {
     let baseURL: URL
     /// Where a clicked `#fragment` link goes, with its fragment.
     let itemURL: URL
+    /// Scrolls to the bottom once each new page has loaded, from the native side: the page itself
+    /// still runs no script.
+    var scrollsToEndOnLoad: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -27,7 +30,8 @@ struct DescriptionWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.load(html, baseURL: baseURL, itemURL: itemURL, in: webView)
+        context.coordinator.load(
+            html, baseURL: baseURL, itemURL: itemURL, scrollsToEnd: scrollsToEndOnLoad, in: webView)
     }
 
     @MainActor
@@ -37,14 +41,24 @@ struct DescriptionWebView: NSViewRepresentable {
         private var itemURL: URL?
         /// Set for each page we load; the one navigation it lets through clears it.
         private var awaitsInitialLoad = false
+        /// Set for a page that scrolls to its end; cleared once it has finished loading.
+        private var scrollsToEndOnFinish = false
 
-        func load(_ html: String, baseURL: URL, itemURL: URL, in webView: WKWebView) {
+        func load(_ html: String, baseURL: URL, itemURL: URL, scrollsToEnd: Bool, in webView: WKWebView) {
             guard html != loadedHTML || baseURL != self.baseURL else { return }
             loadedHTML = html
             self.baseURL = baseURL
             self.itemURL = itemURL
             awaitsInitialLoad = true
+            scrollsToEndOnFinish = scrollsToEnd
             webView.loadHTMLString(html, baseURL: baseURL)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard scrollsToEndOnFinish else { return }
+            scrollsToEndOnFinish = false
+            // Script the app evaluates runs although content JavaScript is off and the page allows none.
+            webView.evaluateJavaScript("window.scrollTo(0, document.body.scrollHeight)", completionHandler: nil)
         }
 
         func webView(
